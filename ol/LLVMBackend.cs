@@ -2330,6 +2330,7 @@ public static unsafe class LLVMBackend
             10 => "tbyte ptr [",
             16 => "xmmword ptr [",
             32 => "ymmword ptr [",
+            64 => "zmmword ptr [",
             _ => "qword ptr ["
         };
     }

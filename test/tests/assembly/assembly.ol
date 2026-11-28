@@ -16,6 +16,7 @@ run_assembly_tests() {
     test_memory_addressing();
     test_sse();
     test_avx();
+    test_avx512();
 }
 
 test_gp_arithmetic() {
@@ -267,4 +268,90 @@ test_avx() {
         out res, xmm4;
     }
     assert(res == 26.0, "AVX vaddsd/vmulsd failed");
+}
+
+bool has_avx512() {
+    leaf1_ecx: u32 = 0;
+    asm {
+        in eax, 1;
+        push rbx;
+        cpuid;
+        pop rbx;
+        out leaf1_ecx, ecx;
+    }
+
+    // Check OSXSAVE (ECX bit 27)
+    if (leaf1_ecx & 0x08000000) == 0 return false;
+
+    xcr0_eax: u32 = 0;
+    asm {
+        in ecx, 0;
+        xgetbv;
+        out xcr0_eax, eax;
+    }
+
+    // Check OS support for XMM (1), YMM (2), OPMASK (5), ZMM_Hi256 (6), Hi16_ZMM (7)
+    if (xcr0_eax & 0xE6) != 0xE6 return false;
+
+    leaf7_ebx: u32 = 0;
+    asm {
+        in eax, 7;
+        in ecx, 0;
+        push rbx;
+        cpuid;
+        mov r8d, ebx;
+        pop rbx;
+        out leaf7_ebx, r8d;
+    }
+
+    // Check AVX-512F (EBX bit 16)
+    return (leaf7_ebx & 0x00010000) != 0;
+}
+
+test_avx512() {
+    if !has_avx512() {
+        print("AVX-512 not supported on this CPU, skipping\n");
+        return;
+    }
+    print("Running AVX-512 tests\n");
+
+    // 512-bit ZMM load, add, store (16 floats) + high EVEX registers (zmm17, zmm20, zmm25)
+    a: Array<float>[16];
+    b: Array<float>[16];
+    c: Array<float>[16];
+    each i in 0..15 {
+        a[i] = cast(float, i + 1);
+        b[i] = cast(float, (i + 1) * 10);
+    }
+
+    asm {
+        in rax, a.data;
+        in rcx, b.data;
+        in rdx, c.data;
+        vmovups zmm17, [rax];
+        vmovups zmm25, [rcx];
+        vaddps zmm20, zmm17, zmm25;
+        vmovups [rdx], zmm20;
+        vzeroupper;
+    }
+
+    each i in 0..15 {
+        expected := cast(float, (i + 1) * 11);
+        assert(c[i] == expected, "AVX-512 vaddps zmm failed");
+    }
+
+    // Opmask (k1-k3) instructions
+    m1: u32 = 0x00FF;
+    m2: u32 = 0x0F0F;
+    m_out: u32 = 0;
+    asm {
+        in eax, m1;
+        in ecx, m2;
+        kmovw k1, eax;
+        kmovw k2, ecx;
+        kandw k3, k1, k2;
+        kmovw edx, k3;
+        out m_out, edx;
+    }
+    assert(m_out == 0x000F, "AVX-512 opmask kmovw/kandw failed");
 }

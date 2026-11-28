@@ -3703,9 +3703,19 @@ public static class TypeChecker
 
             if (valid && definitions != null)
             {
+                var needsEvex =
+                    (instruction.Value1?.RegisterDefinition?.EvexHigh ?? false) ||
+                    (instruction.Value2?.RegisterDefinition?.EvexHigh ?? false) ||
+                    (instruction.Value3?.RegisterDefinition?.EvexHigh ?? false) ||
+                    (instruction.Value4?.RegisterDefinition?.EvexHigh ?? false);
 
                 foreach (var definition in definitions)
                 {
+                    if (needsEvex && definition.Scheme != EncodingScheme.Evex)
+                    {
+                        continue;
+                    }
+
                     if (AssemblyArgumentMatches(instruction.Value1, definition.Value1) &&
                         AssemblyArgumentMatches(instruction.Value2, definition.Value2) &&
                         AssemblyArgumentMatches(instruction.Value3, definition.Value3) &&

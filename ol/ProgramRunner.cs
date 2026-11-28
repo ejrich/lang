@@ -2242,7 +2242,7 @@ public static unsafe class ProgramRunner
                     break;
             }
         }
-        else // EncodingScheme.Vex
+        else if (definition.Scheme == EncodingScheme.Vex)
         {
             var r = regOp?.RexMode == RegisterRexMode.Extended;
             var b = rmOp?.RexMode == RegisterRexMode.Extended || opcodeAddOp?.RexMode == RegisterRexMode.Extended;
@@ -2252,7 +2252,7 @@ public static unsafe class ProgramRunner
                     : (definition.Prefix & LegacyPrefix.RepneF2) != 0 ? (byte)3
                     : (byte)0;
             byte mmmmm = (byte)definition.Map;
-            byte l = definition.Vex256 ? (byte)4 : (byte)0;
+            byte l = (definition.Vex256 || definition.Length == VectorLength.L256) ? (byte)4 : (byte)0;
 
             if (!b && !definition.RexW && mmmmm == (byte)OpcodeMap.OF)
             {
@@ -2267,6 +2267,27 @@ public static unsafe class ProgramRunner
                 code.Add((byte)((r ? 0 : 0x80) | 0x40 | (b ? 0 : 0x20) | mmmmm));
                 code.Add((byte)((definition.RexW ? 0x80 : 0) | ((~vvvv & 0x0F) << 3) | l | pp));
             }
+        }
+        else // EncodingScheme.Evex
+        {
+            var r  = regOp?.RexMode == RegisterRexMode.Extended;
+            var rp = regOp?.EvexHigh ?? false;
+            var b  = rmOp?.RexMode == RegisterRexMode.Extended || opcodeAddOp?.RexMode == RegisterRexMode.Extended;
+            var x  = !rmDeref && (rmOp?.EvexHigh ?? false);
+            var vvvv = vvvvOp != null ? (byte)((vvvvOp.RexMode == RegisterRexMode.Extended ? 8 : 0) | vvvvOp.Offset) : (byte)0;
+            var vp = vvvvOp?.EvexHigh ?? false;
+            byte pp = (definition.Prefix & LegacyPrefix.OperandSize66) != 0 ? (byte)1
+                    : (definition.Prefix & LegacyPrefix.RepF3) != 0 ? (byte)2
+                    : (definition.Prefix & LegacyPrefix.RepneF2) != 0 ? (byte)3
+                    : (byte)0;
+            byte mm = (byte)definition.Map;
+            byte ll = (byte)definition.Length;
+
+            // 4-byte EVEX: 0x62 [~R | ~X | ~B | ~R' | 00 | mm(2)] [W | ~vvvv(4) | 1 | pp(2)] [z(0) | L'L(2) | b(0) | ~V' | aaa(000)]
+            code.Add(0x62);
+            code.Add((byte)((r ? 0 : 0x80) | (x ? 0 : 0x40) | (b ? 0 : 0x20) | (rp ? 0 : 0x10) | (mm & 0x03)));
+            code.Add((byte)((definition.RexW ? 0x80 : 0) | ((~vvvv & 0x0F) << 3) | 0x04 | pp));
+            code.Add((byte)((ll << 5) | (vp ? 0 : 0x08)));
         }
 
         // Primary opcode (+ fixed 2nd opcode byte if any)

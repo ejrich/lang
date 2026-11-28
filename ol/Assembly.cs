@@ -7,7 +7,7 @@ namespace ol;
 
 public static class Assembly
 {
-    public static readonly Dictionary<string, RegisterDefinition> Registers = new(112)
+    public static readonly Dictionary<string, RegisterDefinition> Registers = new(192)
     {
         {"al",    new(size: 1)},
         {"cl",    new(offset: 1, size: 1)},
@@ -93,6 +93,22 @@ public static class Assembly
         {"xmm13", new(RegisterType.SSE, 5, RegisterRexMode.Extended, size: 16)},
         {"xmm14", new(RegisterType.SSE, 6, RegisterRexMode.Extended, size: 16)},
         {"xmm15", new(RegisterType.SSE, 7, RegisterRexMode.Extended, size: 16)},
+        {"xmm16", new(RegisterType.SSE, 0, RegisterRexMode.None, size: 16, evexHigh: true)},
+        {"xmm17", new(RegisterType.SSE, 1, RegisterRexMode.None, size: 16, evexHigh: true)},
+        {"xmm18", new(RegisterType.SSE, 2, RegisterRexMode.None, size: 16, evexHigh: true)},
+        {"xmm19", new(RegisterType.SSE, 3, RegisterRexMode.None, size: 16, evexHigh: true)},
+        {"xmm20", new(RegisterType.SSE, 4, RegisterRexMode.None, size: 16, evexHigh: true)},
+        {"xmm21", new(RegisterType.SSE, 5, RegisterRexMode.None, size: 16, evexHigh: true)},
+        {"xmm22", new(RegisterType.SSE, 6, RegisterRexMode.None, size: 16, evexHigh: true)},
+        {"xmm23", new(RegisterType.SSE, 7, RegisterRexMode.None, size: 16, evexHigh: true)},
+        {"xmm24", new(RegisterType.SSE, 0, RegisterRexMode.Extended, size: 16, evexHigh: true)},
+        {"xmm25", new(RegisterType.SSE, 1, RegisterRexMode.Extended, size: 16, evexHigh: true)},
+        {"xmm26", new(RegisterType.SSE, 2, RegisterRexMode.Extended, size: 16, evexHigh: true)},
+        {"xmm27", new(RegisterType.SSE, 3, RegisterRexMode.Extended, size: 16, evexHigh: true)},
+        {"xmm28", new(RegisterType.SSE, 4, RegisterRexMode.Extended, size: 16, evexHigh: true)},
+        {"xmm29", new(RegisterType.SSE, 5, RegisterRexMode.Extended, size: 16, evexHigh: true)},
+        {"xmm30", new(RegisterType.SSE, 6, RegisterRexMode.Extended, size: 16, evexHigh: true)},
+        {"xmm31", new(RegisterType.SSE, 7, RegisterRexMode.Extended, size: 16, evexHigh: true)},
         {"ymm0",  new(RegisterType.AVX, size: 32)},
         {"ymm1",  new(RegisterType.AVX, 1, size: 32)},
         {"ymm2",  new(RegisterType.AVX, 2, size: 32)},
@@ -108,7 +124,63 @@ public static class Assembly
         {"ymm12", new(RegisterType.AVX, 4, RegisterRexMode.Extended, size: 32)},
         {"ymm13", new(RegisterType.AVX, 5, RegisterRexMode.Extended, size: 32)},
         {"ymm14", new(RegisterType.AVX, 6, RegisterRexMode.Extended, size: 32)},
-        {"ymm15", new(RegisterType.AVX, 7, RegisterRexMode.Extended, size: 32)}
+        {"ymm15", new(RegisterType.AVX, 7, RegisterRexMode.Extended, size: 32)},
+        {"ymm16", new(RegisterType.AVX, 0, RegisterRexMode.None, size: 32, evexHigh: true)},
+        {"ymm17", new(RegisterType.AVX, 1, RegisterRexMode.None, size: 32, evexHigh: true)},
+        {"ymm18", new(RegisterType.AVX, 2, RegisterRexMode.None, size: 32, evexHigh: true)},
+        {"ymm19", new(RegisterType.AVX, 3, RegisterRexMode.None, size: 32, evexHigh: true)},
+        {"ymm20", new(RegisterType.AVX, 4, RegisterRexMode.None, size: 32, evexHigh: true)},
+        {"ymm21", new(RegisterType.AVX, 5, RegisterRexMode.None, size: 32, evexHigh: true)},
+        {"ymm22", new(RegisterType.AVX, 6, RegisterRexMode.None, size: 32, evexHigh: true)},
+        {"ymm23", new(RegisterType.AVX, 7, RegisterRexMode.None, size: 32, evexHigh: true)},
+        {"ymm24", new(RegisterType.AVX, 0, RegisterRexMode.Extended, size: 32, evexHigh: true)},
+        {"ymm25", new(RegisterType.AVX, 1, RegisterRexMode.Extended, size: 32, evexHigh: true)},
+        {"ymm26", new(RegisterType.AVX, 2, RegisterRexMode.Extended, size: 32, evexHigh: true)},
+        {"ymm27", new(RegisterType.AVX, 3, RegisterRexMode.Extended, size: 32, evexHigh: true)},
+        {"ymm28", new(RegisterType.AVX, 4, RegisterRexMode.Extended, size: 32, evexHigh: true)},
+        {"ymm29", new(RegisterType.AVX, 5, RegisterRexMode.Extended, size: 32, evexHigh: true)},
+        {"ymm30", new(RegisterType.AVX, 6, RegisterRexMode.Extended, size: 32, evexHigh: true)},
+        {"ymm31", new(RegisterType.AVX, 7, RegisterRexMode.Extended, size: 32, evexHigh: true)},
+        {"zmm0",  new(RegisterType.AVX512, 0, RegisterRexMode.None, size: 64)},
+        {"zmm1",  new(RegisterType.AVX512, 1, RegisterRexMode.None, size: 64)},
+        {"zmm2",  new(RegisterType.AVX512, 2, RegisterRexMode.None, size: 64)},
+        {"zmm3",  new(RegisterType.AVX512, 3, RegisterRexMode.None, size: 64)},
+        {"zmm4",  new(RegisterType.AVX512, 4, RegisterRexMode.None, size: 64)},
+        {"zmm5",  new(RegisterType.AVX512, 5, RegisterRexMode.None, size: 64)},
+        {"zmm6",  new(RegisterType.AVX512, 6, RegisterRexMode.None, size: 64)},
+        {"zmm7",  new(RegisterType.AVX512, 7, RegisterRexMode.None, size: 64)},
+        {"zmm8",  new(RegisterType.AVX512, 0, RegisterRexMode.Extended, size: 64)},
+        {"zmm9",  new(RegisterType.AVX512, 1, RegisterRexMode.Extended, size: 64)},
+        {"zmm10", new(RegisterType.AVX512, 2, RegisterRexMode.Extended, size: 64)},
+        {"zmm11", new(RegisterType.AVX512, 3, RegisterRexMode.Extended, size: 64)},
+        {"zmm12", new(RegisterType.AVX512, 4, RegisterRexMode.Extended, size: 64)},
+        {"zmm13", new(RegisterType.AVX512, 5, RegisterRexMode.Extended, size: 64)},
+        {"zmm14", new(RegisterType.AVX512, 6, RegisterRexMode.Extended, size: 64)},
+        {"zmm15", new(RegisterType.AVX512, 7, RegisterRexMode.Extended, size: 64)},
+        {"zmm16", new(RegisterType.AVX512, 0, RegisterRexMode.None, size: 64, evexHigh: true)},
+        {"zmm17", new(RegisterType.AVX512, 1, RegisterRexMode.None, size: 64, evexHigh: true)},
+        {"zmm18", new(RegisterType.AVX512, 2, RegisterRexMode.None, size: 64, evexHigh: true)},
+        {"zmm19", new(RegisterType.AVX512, 3, RegisterRexMode.None, size: 64, evexHigh: true)},
+        {"zmm20", new(RegisterType.AVX512, 4, RegisterRexMode.None, size: 64, evexHigh: true)},
+        {"zmm21", new(RegisterType.AVX512, 5, RegisterRexMode.None, size: 64, evexHigh: true)},
+        {"zmm22", new(RegisterType.AVX512, 6, RegisterRexMode.None, size: 64, evexHigh: true)},
+        {"zmm23", new(RegisterType.AVX512, 7, RegisterRexMode.None, size: 64, evexHigh: true)},
+        {"zmm24", new(RegisterType.AVX512, 0, RegisterRexMode.Extended, size: 64, evexHigh: true)},
+        {"zmm25", new(RegisterType.AVX512, 1, RegisterRexMode.Extended, size: 64, evexHigh: true)},
+        {"zmm26", new(RegisterType.AVX512, 2, RegisterRexMode.Extended, size: 64, evexHigh: true)},
+        {"zmm27", new(RegisterType.AVX512, 3, RegisterRexMode.Extended, size: 64, evexHigh: true)},
+        {"zmm28", new(RegisterType.AVX512, 4, RegisterRexMode.Extended, size: 64, evexHigh: true)},
+        {"zmm29", new(RegisterType.AVX512, 5, RegisterRexMode.Extended, size: 64, evexHigh: true)},
+        {"zmm30", new(RegisterType.AVX512, 6, RegisterRexMode.Extended, size: 64, evexHigh: true)},
+        {"zmm31", new(RegisterType.AVX512, 7, RegisterRexMode.Extended, size: 64, evexHigh: true)},
+        {"k0",    new(RegisterType.Opmask, 0, size: 8)},
+        {"k1",    new(RegisterType.Opmask, 1, size: 8)},
+        {"k2",    new(RegisterType.Opmask, 2, size: 8)},
+        {"k3",    new(RegisterType.Opmask, 3, size: 8)},
+        {"k4",    new(RegisterType.Opmask, 4, size: 8)},
+        {"k5",    new(RegisterType.Opmask, 5, size: 8)},
+        {"k6",    new(RegisterType.Opmask, 6, size: 8)},
+        {"k7",    new(RegisterType.Opmask, 7, size: 8)}
     };
 
     private static readonly ConcurrentDictionary<string, InstructionDefinition[]> _instructionCache = new();
@@ -135,6 +207,7 @@ public static class Assembly
             'f' => GetInstructionsF(name),
             'h' => GetInstructionsH(name),
             'i' => GetInstructionsI(name),
+            'k' => GetInstructionsK(name),
             'l' => GetInstructionsL(name),
             'm' => GetInstructionsM(name),
             'n' => GetInstructionsN(name),
@@ -171,6 +244,15 @@ public static class Assembly
     private static readonly InstructionArgument YmmVvvv = Reg(32, OperandEncoding.VexVvvv, RegisterType.AVX);
     private static readonly InstructionArgument YmmImm4 = Reg(32, OperandEncoding.Imm4Reg, RegisterType.AVX);
     private static readonly InstructionArgument YmmMem256 = RegMem(32, RegisterType.AVX, 32);
+
+    private static readonly InstructionArgument ZmmReg = Reg(64, OperandEncoding.Reg, RegisterType.AVX512);
+    private static readonly InstructionArgument ZmmRM = Reg(64, OperandEncoding.RM, RegisterType.AVX512);
+    private static readonly InstructionArgument ZmmVvvv = Reg(64, OperandEncoding.VexVvvv, RegisterType.AVX512);
+    private static readonly InstructionArgument ZmmMem512 = RegMem(64, RegisterType.AVX512, 64);
+
+    private static readonly InstructionArgument KReg = Reg(8, OperandEncoding.Reg, RegisterType.Opmask);
+    private static readonly InstructionArgument KRM = Reg(8, OperandEncoding.RM, RegisterType.Opmask);
+    private static readonly InstructionArgument KVvvv = Reg(8, OperandEncoding.VexVvvv, RegisterType.Opmask);
 
     private static InstructionDefinition[] AluOps(byte rmRegOp, byte regRmOp, byte ext) => new InstructionDefinition[]
     {
@@ -273,18 +355,77 @@ public static class Assembly
         new() {Prefix = prefix, Map = OpcodeMap.OF, Opcode = storeOp, Value1 = Mem(16), Value2 = XmmReg}
     };
 
-    private static InstructionDefinition[] VexMovePackedOps(LegacyPrefix prefix, byte loadOp, byte storeOp) => new InstructionDefinition[]
+    private static InstructionDefinition[] VexMovePackedOps(LegacyPrefix prefix, byte loadOp, byte storeOp, bool evexW = false) => new InstructionDefinition[]
     {
         new() {Scheme = EncodingScheme.Vex, Prefix = prefix, Map = OpcodeMap.OF, Opcode = loadOp, Value1 = XmmReg, Value2 = XmmMem128},
         new() {Scheme = EncodingScheme.Vex, Prefix = prefix, Map = OpcodeMap.OF, Opcode = storeOp, Value1 = Mem(16), Value2 = XmmReg},
         new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = prefix, Map = OpcodeMap.OF, Opcode = loadOp, Value1 = YmmReg, Value2 = YmmMem256},
-        new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = prefix, Map = OpcodeMap.OF, Opcode = storeOp, Value1 = Mem(32), Value2 = YmmReg}
+        new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = prefix, Map = OpcodeMap.OF, Opcode = storeOp, Value1 = Mem(32), Value2 = YmmReg},
+        new() {Scheme = EncodingScheme.Evex, Prefix = prefix, Map = OpcodeMap.OF, RexW = evexW, Opcode = loadOp, Value1 = XmmReg, Value2 = XmmMem128},
+        new() {Scheme = EncodingScheme.Evex, Prefix = prefix, Map = OpcodeMap.OF, RexW = evexW, Opcode = storeOp, Value1 = Mem(16), Value2 = XmmReg},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = prefix, Map = OpcodeMap.OF, RexW = evexW, Opcode = loadOp, Value1 = YmmReg, Value2 = YmmMem256},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = prefix, Map = OpcodeMap.OF, RexW = evexW, Opcode = storeOp, Value1 = Mem(32), Value2 = YmmReg},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = prefix, Map = OpcodeMap.OF, RexW = evexW, Opcode = loadOp, Value1 = ZmmReg, Value2 = ZmmMem512},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = prefix, Map = OpcodeMap.OF, RexW = evexW, Opcode = storeOp, Value1 = Mem(64), Value2 = ZmmReg}
     };
 
-    private static InstructionDefinition[] VexPackedOps(LegacyPrefix prefix, byte op, OpcodeMap map = OpcodeMap.OF, bool rexW = false) => new InstructionDefinition[]
+    private static InstructionDefinition[] EvexMovePackedOps(LegacyPrefix prefix, byte loadOp, byte storeOp, bool rexW) => new InstructionDefinition[]
     {
-        new() {Scheme = EncodingScheme.Vex, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128},
-        new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = YmmMem256}
+        new() {Scheme = EncodingScheme.Evex, Prefix = prefix, Map = OpcodeMap.OF, RexW = rexW, Opcode = loadOp, Value1 = XmmReg, Value2 = XmmMem128},
+        new() {Scheme = EncodingScheme.Evex, Prefix = prefix, Map = OpcodeMap.OF, RexW = rexW, Opcode = storeOp, Value1 = Mem(16), Value2 = XmmReg},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = prefix, Map = OpcodeMap.OF, RexW = rexW, Opcode = loadOp, Value1 = YmmReg, Value2 = YmmMem256},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = prefix, Map = OpcodeMap.OF, RexW = rexW, Opcode = storeOp, Value1 = Mem(32), Value2 = YmmReg},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = prefix, Map = OpcodeMap.OF, RexW = rexW, Opcode = loadOp, Value1 = ZmmReg, Value2 = ZmmMem512},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = prefix, Map = OpcodeMap.OF, RexW = rexW, Opcode = storeOp, Value1 = Mem(64), Value2 = ZmmReg}
+    };
+
+    private static InstructionDefinition[] VexPackedOps(LegacyPrefix prefix, byte op, OpcodeMap map = OpcodeMap.OF, bool rexW = false, bool evex = true, bool? evexW = null)
+    {
+        if (!evex)
+        {
+            return new InstructionDefinition[]
+            {
+                new() {Scheme = EncodingScheme.Vex, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128},
+                new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = YmmMem256}
+            };
+        }
+        var ew = evexW ?? rexW;
+        return new InstructionDefinition[]
+        {
+            new() {Scheme = EncodingScheme.Vex, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128},
+            new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = YmmMem256},
+            new() {Scheme = EncodingScheme.Evex, Prefix = prefix, Map = map, RexW = ew, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = prefix, Map = map, RexW = ew, Opcode = op, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = YmmMem256},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = prefix, Map = map, RexW = ew, Opcode = op, Value1 = ZmmReg, Value2 = ZmmVvvv, Value3 = ZmmMem512}
+        };
+    }
+
+    private static InstructionDefinition[] EvexPackedOps(LegacyPrefix prefix, byte op, OpcodeMap map = OpcodeMap.OF, bool rexW = false) => new InstructionDefinition[]
+    {
+        new() {Scheme = EncodingScheme.Evex, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = YmmMem256},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = ZmmReg, Value2 = ZmmVvvv, Value3 = ZmmMem512}
+    };
+
+    private static InstructionDefinition[] EvexPackedImmOps(LegacyPrefix prefix, byte op, OpcodeMap map = OpcodeMap.OF3A, bool rexW = false) => new InstructionDefinition[]
+    {
+        new() {Scheme = EncodingScheme.Evex, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128, Value4 = Imm(1)},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = YmmMem256, Value4 = Imm(1)},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = ZmmReg, Value2 = ZmmVvvv, Value3 = ZmmMem512, Value4 = Imm(1)}
+    };
+
+    private static InstructionDefinition[] EvexUnaryPackedOps(LegacyPrefix prefix, byte op, OpcodeMap map = OpcodeMap.OF, bool rexW = false) => new InstructionDefinition[]
+    {
+        new() {Scheme = EncodingScheme.Evex, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = XmmReg, Value2 = XmmMem128},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = YmmReg, Value2 = YmmMem256},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = ZmmReg, Value2 = ZmmMem512}
+    };
+
+    private static InstructionDefinition[] EvexCmpMaskOps(LegacyPrefix prefix, byte op, OpcodeMap map = OpcodeMap.OF3A, bool rexW = false) => new InstructionDefinition[]
+    {
+        new() {Scheme = EncodingScheme.Evex, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = KReg, Value2 = XmmVvvv, Value3 = XmmMem128, Value4 = Imm(1)},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = KReg, Value2 = YmmVvvv, Value3 = YmmMem256, Value4 = Imm(1)},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = prefix, Map = map, RexW = rexW, Opcode = op, Value1 = KReg, Value2 = ZmmVvvv, Value3 = ZmmMem512, Value4 = Imm(1)}
     };
 
     private static InstructionDefinition[] VexPackedImmOps(LegacyPrefix prefix, byte op, OpcodeMap map = OpcodeMap.OF) => new InstructionDefinition[]
@@ -295,13 +436,17 @@ public static class Assembly
 
     private static InstructionDefinition[] VexScalarOps(LegacyPrefix prefix, byte op, byte memSize) => new InstructionDefinition[]
     {
-        new() {Scheme = EncodingScheme.Vex, Prefix = prefix, Map = OpcodeMap.OF, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = RegMem(16, RegisterType.SSE, memSize)}
+        new() {Scheme = EncodingScheme.Vex, Prefix = prefix, Map = OpcodeMap.OF, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = RegMem(16, RegisterType.SSE, memSize)},
+        new() {Scheme = EncodingScheme.Evex, Prefix = prefix, Map = OpcodeMap.OF, RexW = memSize == 8, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = RegMem(16, RegisterType.SSE, memSize)}
     };
 
-    private static InstructionDefinition[] VexUnaryPackedOps(LegacyPrefix prefix, byte op, OpcodeMap map = OpcodeMap.OF) => new InstructionDefinition[]
+    private static InstructionDefinition[] VexUnaryPackedOps(LegacyPrefix prefix, byte op, OpcodeMap map = OpcodeMap.OF, bool evexW = false) => new InstructionDefinition[]
     {
         new() {Scheme = EncodingScheme.Vex, Prefix = prefix, Map = map, Opcode = op, Value1 = XmmReg, Value2 = XmmMem128},
-        new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = prefix, Map = map, Opcode = op, Value1 = YmmReg, Value2 = YmmMem256}
+        new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = prefix, Map = map, Opcode = op, Value1 = YmmReg, Value2 = YmmMem256},
+        new() {Scheme = EncodingScheme.Evex, Prefix = prefix, Map = map, RexW = evexW, Opcode = op, Value1 = XmmReg, Value2 = XmmMem128},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = prefix, Map = map, RexW = evexW, Opcode = op, Value1 = YmmReg, Value2 = YmmMem256},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = prefix, Map = map, RexW = evexW, Opcode = op, Value1 = ZmmReg, Value2 = ZmmMem512}
     };
 
     private static InstructionDefinition[] VexExtendOps(byte op, byte mem128, byte mem256) => new InstructionDefinition[]
@@ -310,24 +455,45 @@ public static class Assembly
         new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, Opcode = op, Value1 = YmmReg, Value2 = RegMem(16, RegisterType.SSE, mem256)}
     };
 
-    private static InstructionDefinition[] VexIntShiftOps(byte regOp, byte immOp, byte immExt) => new InstructionDefinition[]
+    private static InstructionDefinition[] VexIntShiftOps(byte regOp, byte immOp, byte immExt, bool evexW = false) => new InstructionDefinition[]
     {
         new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = regOp, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128},
         new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = regOp, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = XmmMem128},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, RexW = evexW, Opcode = regOp, Value1 = ZmmReg, Value2 = ZmmVvvv, Value3 = XmmMem128},
         new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = immOp, Extension = immExt, Value1 = XmmVvvv, Value2 = XmmRM, Value3 = Imm(1)},
-        new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = immOp, Extension = immExt, Value1 = YmmVvvv, Value2 = YmmRM, Value3 = Imm(1)}
+        new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = immOp, Extension = immExt, Value1 = YmmVvvv, Value2 = YmmRM, Value3 = Imm(1)},
+        new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, RexW = evexW, Opcode = immOp, Extension = immExt, Value1 = ZmmVvvv, Value2 = ZmmRM, Value3 = Imm(1)}
     };
 
     private static InstructionDefinition[] FmaOps(byte op, bool isDouble, bool isScalar = false) => isScalar
         ? new InstructionDefinition[]
         {
-            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = isDouble, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = isDouble ? XmmMem64 : XmmMem32}
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = isDouble, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = isDouble ? XmmMem64 : XmmMem32},
+            new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = isDouble, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = isDouble ? XmmMem64 : XmmMem32}
         }
         : new InstructionDefinition[]
         {
             new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = isDouble, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128},
-            new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = isDouble, Opcode = op, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = YmmMem256}
+            new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = isDouble, Opcode = op, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = YmmMem256},
+            new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = isDouble, Opcode = op, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = isDouble, Opcode = op, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = YmmMem256},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = isDouble, Opcode = op, Value1 = ZmmReg, Value2 = ZmmVvvv, Value3 = ZmmMem512}
         };
+
+    private static InstructionDefinition[] OpmaskBinOps(LegacyPrefix prefix, byte op, bool rexW = false) => new InstructionDefinition[]
+    {
+        new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = prefix, Map = OpcodeMap.OF, RexW = rexW, Opcode = op, Value1 = KReg, Value2 = KVvvv, Value3 = KRM}
+    };
+
+    private static InstructionDefinition[] OpmaskUnaryOps(LegacyPrefix prefix, byte op, bool rexW = false) => new InstructionDefinition[]
+    {
+        new() {Scheme = EncodingScheme.Vex, Prefix = prefix, Map = OpcodeMap.OF, RexW = rexW, Opcode = op, Value1 = KReg, Value2 = KRM}
+    };
+
+    private static InstructionDefinition[] OpmaskShiftOps(LegacyPrefix prefix, byte op, bool rexW = false) => new InstructionDefinition[]
+    {
+        new() {Scheme = EncodingScheme.Vex, Prefix = prefix, Map = OpcodeMap.OF3A, RexW = rexW, Opcode = op, Value1 = KReg, Value2 = KRM, Value3 = Imm(1)}
+    };
 
     private static InstructionDefinition[] GetInstructionsA(string name) => name switch
     {
@@ -600,6 +766,79 @@ public static class Assembly
             new() {Opcode = 0xED, Value1 = Fixed("eax"), Value2 = Fixed("dx")}
         },
         "insertps" => SseImmOps(LegacyPrefix.OperandSize66, 0x21, 4, OpcodeMap.OF3A),
+        _ => null
+    };
+
+    private static InstructionDefinition[] GetInstructionsK(string name) => name switch
+    {
+        "kmovw" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Vex, Map = OpcodeMap.OF, Opcode = 0x90, Value1 = KReg, Value2 = RegMem(8, RegisterType.Opmask, 2)},
+            new() {Scheme = EncodingScheme.Vex, Map = OpcodeMap.OF, Opcode = 0x91, Value1 = Mem(2), Value2 = KReg},
+            new() {Scheme = EncodingScheme.Vex, Map = OpcodeMap.OF, Opcode = 0x92, Value1 = KReg, Value2 = Reg(4, OperandEncoding.RM)},
+            new() {Scheme = EncodingScheme.Vex, Map = OpcodeMap.OF, Opcode = 0x93, Value1 = Reg(4), Value2 = KRM}
+        },
+        "kmovb" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = 0x90, Value1 = KReg, Value2 = RegMem(8, RegisterType.Opmask, 1)},
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = 0x91, Value1 = Mem(1), Value2 = KReg},
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = 0x92, Value1 = KReg, Value2 = Reg(4, OperandEncoding.RM)},
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = 0x93, Value1 = Reg(4), Value2 = KRM}
+        },
+        "kmovq" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Vex, RexW = true, Map = OpcodeMap.OF, Opcode = 0x90, Value1 = KReg, Value2 = RegMem(8, RegisterType.Opmask, 8)},
+            new() {Scheme = EncodingScheme.Vex, RexW = true, Map = OpcodeMap.OF, Opcode = 0x91, Value1 = Mem(8), Value2 = KReg},
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.RepneF2, RexW = true, Map = OpcodeMap.OF, Opcode = 0x92, Value1 = KReg, Value2 = Reg(8, OperandEncoding.RM)},
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.RepneF2, RexW = true, Map = OpcodeMap.OF, Opcode = 0x93, Value1 = Reg(8), Value2 = KRM}
+        },
+        "kmovd" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, RexW = true, Map = OpcodeMap.OF, Opcode = 0x90, Value1 = KReg, Value2 = RegMem(8, RegisterType.Opmask, 4)},
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, RexW = true, Map = OpcodeMap.OF, Opcode = 0x91, Value1 = Mem(4), Value2 = KReg},
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.RepneF2, Map = OpcodeMap.OF, Opcode = 0x92, Value1 = KReg, Value2 = Reg(4, OperandEncoding.RM)},
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.RepneF2, Map = OpcodeMap.OF, Opcode = 0x93, Value1 = Reg(4), Value2 = KRM}
+        },
+        "kandw"    => OpmaskBinOps(LegacyPrefix.None, 0x41),
+        "kandb"    => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x41),
+        "kandq"    => OpmaskBinOps(LegacyPrefix.None, 0x41, rexW: true),
+        "kandd"    => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x41, rexW: true),
+        "kandnw"   => OpmaskBinOps(LegacyPrefix.None, 0x42),
+        "kandnb"   => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x42),
+        "kandnq"   => OpmaskBinOps(LegacyPrefix.None, 0x42, rexW: true),
+        "kandnd"   => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x42, rexW: true),
+        "korw"     => OpmaskBinOps(LegacyPrefix.None, 0x45),
+        "korb"     => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x45),
+        "korq"     => OpmaskBinOps(LegacyPrefix.None, 0x45, rexW: true),
+        "kord"     => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x45, rexW: true),
+        "kxnorw"   => OpmaskBinOps(LegacyPrefix.None, 0x46),
+        "kxnorb"   => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x46),
+        "kxnorq"   => OpmaskBinOps(LegacyPrefix.None, 0x46, rexW: true),
+        "kxnord"   => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x46, rexW: true),
+        "kxorw"    => OpmaskBinOps(LegacyPrefix.None, 0x47),
+        "kxorb"    => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x47),
+        "kxorq"    => OpmaskBinOps(LegacyPrefix.None, 0x47, rexW: true),
+        "kxord"    => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x47, rexW: true),
+        "kaddw"    => OpmaskBinOps(LegacyPrefix.None, 0x4A),
+        "kaddb"    => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x4A),
+        "kaddq"    => OpmaskBinOps(LegacyPrefix.None, 0x4A, rexW: true),
+        "kaddd"    => OpmaskBinOps(LegacyPrefix.OperandSize66, 0x4A, rexW: true),
+        "knotw"    => OpmaskUnaryOps(LegacyPrefix.None, 0x44),
+        "knotb"    => OpmaskUnaryOps(LegacyPrefix.OperandSize66, 0x44),
+        "knotq"    => OpmaskUnaryOps(LegacyPrefix.None, 0x44, rexW: true),
+        "knotd"    => OpmaskUnaryOps(LegacyPrefix.OperandSize66, 0x44, rexW: true),
+        "kortestw" => OpmaskUnaryOps(LegacyPrefix.None, 0x98),
+        "kortestb" => OpmaskUnaryOps(LegacyPrefix.OperandSize66, 0x98),
+        "kortestq" => OpmaskUnaryOps(LegacyPrefix.None, 0x98, rexW: true),
+        "kortestd" => OpmaskUnaryOps(LegacyPrefix.OperandSize66, 0x98, rexW: true),
+        "ktestw"   => OpmaskUnaryOps(LegacyPrefix.None, 0x99),
+        "ktestb"   => OpmaskUnaryOps(LegacyPrefix.OperandSize66, 0x99),
+        "ktestq"   => OpmaskUnaryOps(LegacyPrefix.None, 0x99, rexW: true),
+        "ktestd"   => OpmaskUnaryOps(LegacyPrefix.OperandSize66, 0x99, rexW: true),
+        "kshiftlw" => OpmaskShiftOps(LegacyPrefix.OperandSize66, 0x32, rexW: true),
+        "kshiftlb" => OpmaskShiftOps(LegacyPrefix.OperandSize66, 0x32, rexW: false),
+        "kshiftlq" => OpmaskShiftOps(LegacyPrefix.OperandSize66, 0x33, rexW: true),
+        "kshiftld" => OpmaskShiftOps(LegacyPrefix.OperandSize66, 0x33, rexW: false),
+        "kshiftrw" => OpmaskShiftOps(LegacyPrefix.OperandSize66, 0x30, rexW: true),
+        "kshiftrb" => OpmaskShiftOps(LegacyPrefix.OperandSize66, 0x30, rexW: false),
+        "kshiftrq" => OpmaskShiftOps(LegacyPrefix.OperandSize66, 0x31, rexW: true),
+        "kshiftrd" => OpmaskShiftOps(LegacyPrefix.OperandSize66, 0x31, rexW: false),
         _ => null
     };
 
@@ -1095,13 +1334,13 @@ public static class Assembly
         "vaddss"           => VexScalarOps(LegacyPrefix.RepF3, 0x58, 4),
         "vaddsd"           => VexScalarOps(LegacyPrefix.RepneF2, 0x58, 8),
         "vaddps"           => VexPackedOps(LegacyPrefix.None, 0x58),
-        "vaddpd"           => VexPackedOps(LegacyPrefix.OperandSize66, 0x58),
-        "vaddsubps"        => VexPackedOps(LegacyPrefix.RepneF2, 0xD0),
-        "vaddsubpd"        => VexPackedOps(LegacyPrefix.OperandSize66, 0xD0),
+        "vaddpd"           => VexPackedOps(LegacyPrefix.OperandSize66, 0x58, evexW: true),
+        "vaddsubps"        => VexPackedOps(LegacyPrefix.RepneF2, 0xD0, evex: false),
+        "vaddsubpd"        => VexPackedOps(LegacyPrefix.OperandSize66, 0xD0, evex: false),
         "vandps"           => VexPackedOps(LegacyPrefix.None, 0x54),
-        "vandpd"           => VexPackedOps(LegacyPrefix.OperandSize66, 0x54),
+        "vandpd"           => VexPackedOps(LegacyPrefix.OperandSize66, 0x54, evexW: true),
         "vandnps"          => VexPackedOps(LegacyPrefix.None, 0x55),
-        "vandnpd"          => VexPackedOps(LegacyPrefix.OperandSize66, 0x55),
+        "vandnpd"          => VexPackedOps(LegacyPrefix.OperandSize66, 0x55, evexW: true),
         "vaesimc"          => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, Opcode = 0xDB, Value1 = XmmReg, Value2 = XmmMem128} },
         "vaesenc"          => VexPackedOps(LegacyPrefix.OperandSize66, 0xDC, OpcodeMap.OF38),
         "vaesenclast"      => VexPackedOps(LegacyPrefix.OperandSize66, 0xDD, OpcodeMap.OF38),
@@ -1137,10 +1376,38 @@ public static class Assembly
     {
         "vcomiss"   => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Vex, Map = OpcodeMap.OF, Opcode = 0x2F, Value1 = XmmReg, Value2 = XmmMem32} },
         "vcomisd"   => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = 0x2F, Value1 = XmmReg, Value2 = XmmMem64} },
-        "vcmpss"    => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.RepF3, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem32, Value4 = Imm(1)} },
-        "vcmpsd"    => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.RepneF2, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem64, Value4 = Imm(1)} },
-        "vcmpps"    => VexPackedImmOps(LegacyPrefix.None, 0xC2),
-        "vcmppd"    => VexPackedImmOps(LegacyPrefix.OperandSize66, 0xC2),
+        "vcmpss" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.RepF3, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem32, Value4 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.RepF3, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = KReg, Value2 = XmmVvvv, Value3 = XmmMem32, Value4 = Imm(1)}
+        },
+        "vcmpsd" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.RepneF2, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem64, Value4 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.RepneF2, Map = OpcodeMap.OF, RexW = true, Opcode = 0xC2, Value1 = KReg, Value2 = XmmVvvv, Value3 = XmmMem64, Value4 = Imm(1)}
+        },
+        "vcmpps" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Vex, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128, Value4 = Imm(1)},
+            new() {Scheme = EncodingScheme.Vex, Vex256 = true, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = YmmMem256, Value4 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = KReg, Value2 = XmmVvvv, Value3 = XmmMem128, Value4 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = KReg, Value2 = YmmVvvv, Value3 = YmmMem256, Value4 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = KReg, Value2 = ZmmVvvv, Value3 = ZmmMem512, Value4 = Imm(1)}
+        },
+        "vcmppd" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128, Value4 = Imm(1)},
+            new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, Opcode = 0xC2, Value1 = YmmReg, Value2 = YmmVvvv, Value3 = YmmMem256, Value4 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, RexW = true, Opcode = 0xC2, Value1 = KReg, Value2 = XmmVvvv, Value3 = XmmMem128, Value4 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, RexW = true, Opcode = 0xC2, Value1 = KReg, Value2 = YmmVvvv, Value3 = YmmMem256, Value4 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF, RexW = true, Opcode = 0xC2, Value1 = KReg, Value2 = ZmmVvvv, Value3 = ZmmMem512, Value4 = Imm(1)}
+        },
+        "vcompressps" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, Opcode = 0x8A, Value1 = XmmMem128, Value2 = XmmReg},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, Opcode = 0x8A, Value1 = YmmMem256, Value2 = YmmReg},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, Opcode = 0x8A, Value1 = ZmmMem512, Value2 = ZmmReg}
+        },
+        "vcompresspd" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = true, Opcode = 0x8A, Value1 = XmmMem128, Value2 = XmmReg},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = true, Opcode = 0x8A, Value1 = YmmMem256, Value2 = YmmReg},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = true, Opcode = 0x8A, Value1 = ZmmMem512, Value2 = ZmmReg}
+        },
         "vcvtss2sd" => VexScalarOps(LegacyPrefix.RepF3, 0x5A, 4),
         "vcvtsd2ss" => VexScalarOps(LegacyPrefix.RepneF2, 0x5A, 8),
         "vcvtps2pd" => new InstructionDefinition[]{
@@ -1206,7 +1473,7 @@ public static class Assembly
         "vdivss" => VexScalarOps(LegacyPrefix.RepF3, 0x5E, 4),
         "vdivsd" => VexScalarOps(LegacyPrefix.RepneF2, 0x5E, 8),
         "vdivps" => VexPackedOps(LegacyPrefix.None, 0x5E),
-        "vdivpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x5E),
+        "vdivpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x5E, evexW: true),
         "vdpps"  => VexPackedImmOps(LegacyPrefix.OperandSize66, 0x40, OpcodeMap.OF3A),
         "vdppd"  => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, Opcode = 0x41, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem128, Value4 = Imm(1)} },
         _ => null
@@ -1217,6 +1484,8 @@ public static class Assembly
         "vextractf128" => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, Opcode = 0x19, Value1 = XmmMem128, Value2 = YmmReg, Value3 = Imm(1)} },
         "vextracti128" => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, Opcode = 0x39, Value1 = XmmMem128, Value2 = YmmReg, Value3 = Imm(1)} },
         "vextractps"   => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, Opcode = 0x17, Value1 = RegMem(4), Value2 = XmmReg, Value3 = Imm(1)} },
+        "vexpandps"    => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x88, OpcodeMap.OF38, rexW: false),
+        "vexpandpd"    => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x88, OpcodeMap.OF38, rexW: true),
         _ => null
     };
 
@@ -1283,12 +1552,18 @@ public static class Assembly
 
     private static InstructionDefinition[] GetInstructionsVM(string name) => name switch
     {
-        "vmovaps" => VexMovePackedOps(LegacyPrefix.None, 0x28, 0x29),
-        "vmovups" => VexMovePackedOps(LegacyPrefix.None, 0x10, 0x11),
-        "vmovapd" => VexMovePackedOps(LegacyPrefix.OperandSize66, 0x28, 0x29),
-        "vmovupd" => VexMovePackedOps(LegacyPrefix.OperandSize66, 0x10, 0x11),
-        "vmovdqa" => VexMovePackedOps(LegacyPrefix.OperandSize66, 0x6F, 0x7F),
-        "vmovdqu" => VexMovePackedOps(LegacyPrefix.RepF3, 0x6F, 0x7F),
+        "vmovaps"   => VexMovePackedOps(LegacyPrefix.None, 0x28, 0x29),
+        "vmovups"   => VexMovePackedOps(LegacyPrefix.None, 0x10, 0x11),
+        "vmovapd"   => VexMovePackedOps(LegacyPrefix.OperandSize66, 0x28, 0x29, evexW: true),
+        "vmovupd"   => VexMovePackedOps(LegacyPrefix.OperandSize66, 0x10, 0x11, evexW: true),
+        "vmovdqa"   => VexMovePackedOps(LegacyPrefix.OperandSize66, 0x6F, 0x7F),
+        "vmovdqu"   => VexMovePackedOps(LegacyPrefix.RepF3, 0x6F, 0x7F),
+        "vmovdqa32" => EvexMovePackedOps(LegacyPrefix.OperandSize66, 0x6F, 0x7F, rexW: false),
+        "vmovdqa64" => EvexMovePackedOps(LegacyPrefix.OperandSize66, 0x6F, 0x7F, rexW: true),
+        "vmovdqu8"  => EvexMovePackedOps(LegacyPrefix.RepneF2, 0x6F, 0x7F, rexW: false),
+        "vmovdqu16" => EvexMovePackedOps(LegacyPrefix.RepneF2, 0x6F, 0x7F, rexW: true),
+        "vmovdqu32" => EvexMovePackedOps(LegacyPrefix.RepF3, 0x6F, 0x7F, rexW: false),
+        "vmovdqu64" => EvexMovePackedOps(LegacyPrefix.RepF3, 0x6F, 0x7F, rexW: true),
         "vmovss" => new InstructionDefinition[]{
             new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.RepF3, Map = OpcodeMap.OF, Opcode = 0x10, Value1 = XmmReg, Value2 = Mem(4)},
             new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.RepF3, Map = OpcodeMap.OF, Opcode = 0x11, Value1 = Mem(4), Value2 = XmmReg},
@@ -1334,22 +1609,22 @@ public static class Assembly
         "vmulss" => VexScalarOps(LegacyPrefix.RepF3, 0x59, 4),
         "vmulsd" => VexScalarOps(LegacyPrefix.RepneF2, 0x59, 8),
         "vmulps" => VexPackedOps(LegacyPrefix.None, 0x59),
-        "vmulpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x59),
+        "vmulpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x59, evexW: true),
         "vminss" => VexScalarOps(LegacyPrefix.RepF3, 0x5D, 4),
         "vminsd" => VexScalarOps(LegacyPrefix.RepneF2, 0x5D, 8),
         "vminps" => VexPackedOps(LegacyPrefix.None, 0x5D),
-        "vminpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x5D),
+        "vminpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x5D, evexW: true),
         "vmaxss" => VexScalarOps(LegacyPrefix.RepF3, 0x5F, 4),
         "vmaxsd" => VexScalarOps(LegacyPrefix.RepneF2, 0x5F, 8),
         "vmaxps" => VexPackedOps(LegacyPrefix.None, 0x5F),
-        "vmaxpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x5F),
+        "vmaxpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x5F, evexW: true),
         _ => null
     };
 
     private static InstructionDefinition[] GetInstructionsVO(string name) => name switch
     {
         "vorps" => VexPackedOps(LegacyPrefix.None, 0x56),
-        "vorpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x56),
+        "vorpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x56, evexW: true),
         _ => null
     };
 
@@ -1551,6 +1826,49 @@ public static class Assembly
         "vpmovzxwd" => VexExtendOps(0x33, 8, 16),
         "vpmovzxwq" => VexExtendOps(0x34, 4, 8),
         "vpmovzxdq" => VexExtendOps(0x35, 8, 16),
+        // AVX-512 integer ops (EVEX)
+        "vpandd"      => EvexPackedOps(LegacyPrefix.OperandSize66, 0xDB, OpcodeMap.OF, rexW: false),
+        "vpandq"      => EvexPackedOps(LegacyPrefix.OperandSize66, 0xDB, OpcodeMap.OF, rexW: true),
+        "vpandnd"     => EvexPackedOps(LegacyPrefix.OperandSize66, 0xDF, OpcodeMap.OF, rexW: false),
+        "vpandnq"     => EvexPackedOps(LegacyPrefix.OperandSize66, 0xDF, OpcodeMap.OF, rexW: true),
+        "vpord"       => EvexPackedOps(LegacyPrefix.OperandSize66, 0xEB, OpcodeMap.OF, rexW: false),
+        "vporq"       => EvexPackedOps(LegacyPrefix.OperandSize66, 0xEB, OpcodeMap.OF, rexW: true),
+        "vpxord"      => EvexPackedOps(LegacyPrefix.OperandSize66, 0xEF, OpcodeMap.OF, rexW: false),
+        "vpxorq"      => EvexPackedOps(LegacyPrefix.OperandSize66, 0xEF, OpcodeMap.OF, rexW: true),
+        "vpternlogd"  => EvexPackedImmOps(LegacyPrefix.OperandSize66, 0x25, OpcodeMap.OF3A, rexW: false),
+        "vpternlogq"  => EvexPackedImmOps(LegacyPrefix.OperandSize66, 0x25, OpcodeMap.OF3A, rexW: true),
+        "vpmullq"     => EvexPackedOps(LegacyPrefix.OperandSize66, 0x40, OpcodeMap.OF38, rexW: true),
+        "vpabsq"      => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x1F, OpcodeMap.OF38, rexW: true),
+        "vpminsq"     => EvexPackedOps(LegacyPrefix.OperandSize66, 0x39, OpcodeMap.OF38, rexW: true),
+        "vpmaxsq"     => EvexPackedOps(LegacyPrefix.OperandSize66, 0x3D, OpcodeMap.OF38, rexW: true),
+        "vpminuq"     => EvexPackedOps(LegacyPrefix.OperandSize66, 0x3B, OpcodeMap.OF38, rexW: true),
+        "vpmaxuq"     => EvexPackedOps(LegacyPrefix.OperandSize66, 0x3F, OpcodeMap.OF38, rexW: true),
+        "vpopcntb"    => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x54, OpcodeMap.OF38, rexW: false),
+        "vpopcntw"    => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x54, OpcodeMap.OF38, rexW: true),
+        "vpopcntd"    => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x55, OpcodeMap.OF38, rexW: false),
+        "vpopcntq"    => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x55, OpcodeMap.OF38, rexW: true),
+        "vplzcntd"    => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x44, OpcodeMap.OF38, rexW: false),
+        "vplzcntq"    => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x44, OpcodeMap.OF38, rexW: true),
+        "vpcmpd"      => EvexCmpMaskOps(LegacyPrefix.OperandSize66, 0x1F, OpcodeMap.OF3A, rexW: false),
+        "vpcmpq"      => EvexCmpMaskOps(LegacyPrefix.OperandSize66, 0x1F, OpcodeMap.OF3A, rexW: true),
+        "vpcmpud"     => EvexCmpMaskOps(LegacyPrefix.OperandSize66, 0x1E, OpcodeMap.OF3A, rexW: false),
+        "vpcmpuq"     => EvexCmpMaskOps(LegacyPrefix.OperandSize66, 0x1E, OpcodeMap.OF3A, rexW: true),
+        "vpcmpb"      => EvexCmpMaskOps(LegacyPrefix.OperandSize66, 0x3F, OpcodeMap.OF3A, rexW: false),
+        "vpcmpw"      => EvexCmpMaskOps(LegacyPrefix.OperandSize66, 0x3F, OpcodeMap.OF3A, rexW: true),
+        "vpcmpub"     => EvexCmpMaskOps(LegacyPrefix.OperandSize66, 0x3E, OpcodeMap.OF3A, rexW: false),
+        "vpcmpuw"     => EvexCmpMaskOps(LegacyPrefix.OperandSize66, 0x3E, OpcodeMap.OF3A, rexW: true),
+        "vpcompressd" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, Opcode = 0x8B, Value1 = XmmMem128, Value2 = XmmReg},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, Opcode = 0x8B, Value1 = YmmMem256, Value2 = YmmReg},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, Opcode = 0x8B, Value1 = ZmmMem512, Value2 = ZmmReg}
+        },
+        "vpcompressq" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = true, Opcode = 0x8B, Value1 = XmmMem128, Value2 = XmmReg},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = true, Opcode = 0x8B, Value1 = YmmMem256, Value2 = YmmReg},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = true, Opcode = 0x8B, Value1 = ZmmMem512, Value2 = ZmmReg}
+        },
+        "vpexpandd"   => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x89, OpcodeMap.OF38, rexW: false),
+        "vpexpandq"   => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x89, OpcodeMap.OF38, rexW: true),
         _ => null
     };
 
@@ -1570,6 +1888,26 @@ public static class Assembly
             new() {Scheme = EncodingScheme.Vex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, Opcode = 0x09, Value1 = XmmReg, Value2 = XmmMem128, Value3 = Imm(1)},
             new() {Scheme = EncodingScheme.Vex, Vex256 = true, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, Opcode = 0x09, Value1 = YmmReg, Value2 = YmmMem256, Value3 = Imm(1)}
         },
+        "vrcp14ps"    => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x4C, OpcodeMap.OF38, rexW: false),
+        "vrcp14pd"    => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x4C, OpcodeMap.OF38, rexW: true),
+        "vrcp14ss"    => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, Opcode = 0x4D, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem32} },
+        "vrcp14sd"    => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = true, Opcode = 0x4D, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem64} },
+        "vrsqrt14ps"  => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x4E, OpcodeMap.OF38, rexW: false),
+        "vrsqrt14pd"  => EvexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x4E, OpcodeMap.OF38, rexW: true),
+        "vrsqrt14ss"  => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, Opcode = 0x4F, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem32} },
+        "vrsqrt14sd"  => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF38, RexW = true, Opcode = 0x4F, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem64} },
+        "vrndscaleps" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, Opcode = 0x08, Value1 = XmmReg, Value2 = XmmMem128, Value3 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, Opcode = 0x08, Value1 = YmmReg, Value2 = YmmMem256, Value3 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, Opcode = 0x08, Value1 = ZmmReg, Value2 = ZmmMem512, Value3 = Imm(1)}
+        },
+        "vrndscalepd" => new InstructionDefinition[]{
+            new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, RexW = true, Opcode = 0x09, Value1 = XmmReg, Value2 = XmmMem128, Value3 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L256, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, RexW = true, Opcode = 0x09, Value1 = YmmReg, Value2 = YmmMem256, Value3 = Imm(1)},
+            new() {Scheme = EncodingScheme.Evex, Length = VectorLength.L512, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, RexW = true, Opcode = 0x09, Value1 = ZmmReg, Value2 = ZmmMem512, Value3 = Imm(1)}
+        },
+        "vrndscaless" => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, Opcode = 0x0A, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem32, Value4 = Imm(1)} },
+        "vrndscalesd" => new InstructionDefinition[]{ new() {Scheme = EncodingScheme.Evex, Prefix = LegacyPrefix.OperandSize66, Map = OpcodeMap.OF3A, RexW = true, Opcode = 0x0B, Value1 = XmmReg, Value2 = XmmVvvv, Value3 = XmmMem64, Value4 = Imm(1)} },
         _ => null
     };
 
@@ -1578,11 +1916,11 @@ public static class Assembly
         "vsubss"  => VexScalarOps(LegacyPrefix.RepF3, 0x5C, 4),
         "vsubsd"  => VexScalarOps(LegacyPrefix.RepneF2, 0x5C, 8),
         "vsubps"  => VexPackedOps(LegacyPrefix.None, 0x5C),
-        "vsubpd"  => VexPackedOps(LegacyPrefix.OperandSize66, 0x5C),
+        "vsubpd"  => VexPackedOps(LegacyPrefix.OperandSize66, 0x5C, evexW: true),
         "vsqrtss" => VexScalarOps(LegacyPrefix.RepF3, 0x51, 4),
         "vsqrtsd" => VexScalarOps(LegacyPrefix.RepneF2, 0x51, 8),
         "vsqrtps" => VexUnaryPackedOps(LegacyPrefix.None, 0x51),
-        "vsqrtpd" => VexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x51),
+        "vsqrtpd" => VexUnaryPackedOps(LegacyPrefix.OperandSize66, 0x51, evexW: true),
         "vshufps" => VexPackedImmOps(LegacyPrefix.None, 0xC6),
         "vshufpd" => VexPackedImmOps(LegacyPrefix.OperandSize66, 0xC6),
         _ => null
@@ -1602,7 +1940,7 @@ public static class Assembly
     private static InstructionDefinition[] GetInstructionsVX(string name) => name switch
     {
         "vxorps" => VexPackedOps(LegacyPrefix.None, 0x57),
-        "vxorpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x57),
+        "vxorpd" => VexPackedOps(LegacyPrefix.OperandSize66, 0x57, evexW: true),
         _ => null
     };
 
@@ -1655,6 +1993,8 @@ public enum RegisterType : byte
     General,
     SSE,
     AVX,
+    AVX512,
+    Opmask,
     X87,
     Segment
 }
@@ -1669,24 +2009,34 @@ public enum RegisterRexMode : byte
 
 public class RegisterDefinition
 {
-    public RegisterDefinition(RegisterType type = RegisterType.General, byte offset = 0, RegisterRexMode rexMode = RegisterRexMode.None, byte size = 8)
+    public RegisterDefinition(RegisterType type = RegisterType.General, byte offset = 0, RegisterRexMode rexMode = RegisterRexMode.None, byte size = 8, bool evexHigh = false)
     {
         Type = type;
         Offset = offset;
         RexMode = rexMode;
         Size = size;
+        EvexHigh = evexHigh;
     }
 
     public RegisterType Type;
     public byte Offset;
     public RegisterRexMode RexMode;
     public byte Size;
+    public bool EvexHigh;
 }
 
 public enum EncodingScheme : byte
 {
     Legacy,
-    Vex
+    Vex,
+    Evex
+}
+
+public enum VectorLength : byte
+{
+    L128 = 0,
+    L256 = 1,
+    L512 = 2
 }
 
 [Flags]
@@ -1734,6 +2084,7 @@ public class InstructionDefinition
     public OpcodeMap Map = OpcodeMap.None;
     public bool RexW;
     public bool Vex256;
+    public VectorLength Length = VectorLength.L128;
     public byte Opcode;
     public byte? Opcode2;
     public byte? Extension;
