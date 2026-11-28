@@ -1502,42 +1502,10 @@ public static unsafe class LLVMBackend
                             foreach (var instr in assembly.Instructions)
                             {
                                 assemblyString.Append(instr.Instruction);
-                                if (instr.Value1 != null)
-                                {
-                                    if (instr.Value1.Dereference)
-                                    {
-                                        assemblyString.Append(' ');
-                                        assemblyString.Append(GetAddressSpace(instr.Definition.Value1.MemorySize));
-                                        assemblyString.Append(instr.Value1.Register);
-                                        assemblyString.Append(']');
-                                    }
-                                    else if (instr.Value1.Register != null)
-                                    {
-                                        assemblyString.AppendFormat(" {0}", instr.Value1.Register);
-                                    }
-                                    else
-                                    {
-                                        assemblyString.AppendFormat(" 0x{0:x}", instr.Value1.Constant.Value.UnsignedInteger);
-                                    }
-                                }
-                                if (instr.Value2 != null)
-                                {
-                                    if (instr.Value2.Dereference)
-                                    {
-                                        assemblyString.Append(", ");
-                                        assemblyString.Append(GetAddressSpace(instr.Definition.Value2.MemorySize));
-                                        assemblyString.Append(instr.Value2.Register);
-                                        assemblyString.Append(']');
-                                    }
-                                    else if (instr.Value2.Register != null)
-                                    {
-                                        assemblyString.AppendFormat(", {0}", instr.Value2.Register);
-                                    }
-                                    else
-                                    {
-                                        assemblyString.AppendFormat(", 0x{0:x}", instr.Value2.Constant.Value.UnsignedInteger);
-                                    }
-                                }
+                                AppendOperand(assemblyString, instr.Value1, instr.Definition.Value1, true);
+                                AppendOperand(assemblyString, instr.Value2, instr.Definition.Value2, false);
+                                AppendOperand(assemblyString, instr.Value3, instr.Definition.Value3, false);
+                                AppendOperand(assemblyString, instr.Value4, instr.Definition.Value4, false);
                                 assemblyString.Append(";\n");
                             }
 
@@ -2364,6 +2332,26 @@ public static unsafe class LLVMBackend
             32 => "ymmword ptr [",
             _ => "qword ptr ["
         };
+    }
+
+    public static void AppendOperand(StringBuilder assemblyString, AssemblyValueAst value, InstructionArgument arg, bool first)
+    {
+        if (value == null) return;
+        assemblyString.Append(first ? " " : ", ");
+        if (value.Dereference)
+        {
+            assemblyString.Append(GetAddressSpace(arg.MemorySize));
+            assemblyString.Append(value.Register);
+            assemblyString.Append(']');
+        }
+        else if (value.Register != null)
+        {
+            assemblyString.Append(value.Register);
+        }
+        else
+        {
+            assemblyString.AppendFormat("0x{0:x}", value.Constant.Value.UnsignedInteger);
+        }
     }
 
     private static LLVMValueRef BuildAssemblyCall(string assembly, string constraint, LLVMTypeRef assemblyFunctionType, Span<LLVMValueRef> arguments, LLVMInlineAsmDialect dialect = LLVMInlineAsmDialect.LLVMInlineAsmDialectIntel)

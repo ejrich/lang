@@ -680,6 +680,8 @@ public class AssemblyInstructionAst : IAst
     public string Instruction { get; set; }
     public AssemblyValueAst Value1 { get; set; }
     public AssemblyValueAst Value2 { get; set; }
+    public AssemblyValueAst Value3 { get; set; }
+    public AssemblyValueAst Value4 { get; set; }
     public InstructionDefinition Definition { get; set; }
 }
 

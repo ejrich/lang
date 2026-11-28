@@ -254,6 +254,8 @@ public class InstructionDefinition
     public byte? Extension;
     public InstructionArgument Value1;
     public InstructionArgument Value2;
+    public InstructionArgument Value3;
+    public InstructionArgument Value4;
 }
 
 public class InstructionArgument

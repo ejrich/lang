@@ -3695,62 +3695,20 @@ public static class TypeChecker
             }
 
             var valid = true;
-            if (instruction.Value1?.Register != null)
-            {
-                if (Assembly.Registers.TryGetValue(instruction.Value1.Register, out var register))
-                {
-                    instruction.Value1.RegisterDefinition = register;
-                }
-                else
-                {
-                    valid = false;
-                    ErrorReporter.Report($"Unknown register '{instruction.Value1.Register}'", instruction.Value1);
-                }
-            }
-
-            if (instruction.Value2?.Register != null)
-            {
-                if (Assembly.Registers.TryGetValue(instruction.Value2.Register, out var register))
-                {
-                    instruction.Value2.RegisterDefinition = register;
-                }
-                else
-                {
-                    valid = false;
-                    ErrorReporter.Report($"Unknown register '{instruction.Value2.Register}'", instruction.Value2);
-                }
-            }
+            valid &= ResolveRegister(instruction.Value1);
+            valid &= ResolveRegister(instruction.Value2);
+            valid &= ResolveRegister(instruction.Value3);
+            valid &= ResolveRegister(instruction.Value4);
 
             if (valid && definitions != null)
             {
+
                 foreach (var definition in definitions)
                 {
-                    if (definition.Value1 == null)
-                    {
-                        if (instruction.Value1 == null)
-                        {
-                            instruction.Definition = definition;
-                            break;
-                        }
-                        continue;
-                    }
-
-                    if (!AssemblyArgumentMatches(instruction.Value1, definition.Value1))
-                    {
-                        continue;
-                    }
-
-                    if (definition.Value2 == null)
-                    {
-                        if (instruction.Value2 == null)
-                        {
-                            instruction.Definition = definition;
-                            break;
-                        }
-                        continue;
-                    }
-
-                    if (AssemblyArgumentMatches(instruction.Value2, definition.Value2))
+                    if (AssemblyArgumentMatches(instruction.Value1, definition.Value1) &&
+                        AssemblyArgumentMatches(instruction.Value2, definition.Value2) &&
+                        AssemblyArgumentMatches(instruction.Value3, definition.Value3) &&
+                        AssemblyArgumentMatches(instruction.Value4, definition.Value4))
                     {
                         instruction.Definition = definition;
                         break;
@@ -3765,17 +3723,15 @@ public static class TypeChecker
                 {
                     var needsRex = instruction.Definition.RexW ||
                         instruction.Value1?.RegisterDefinition?.RexMode is RegisterRexMode.Extended or RegisterRexMode.Required ||
-                        instruction.Value2?.RegisterDefinition?.RexMode is RegisterRexMode.Extended or RegisterRexMode.Required;
+                        instruction.Value2?.RegisterDefinition?.RexMode is RegisterRexMode.Extended or RegisterRexMode.Required ||
+                        instruction.Value3?.RegisterDefinition?.RexMode is RegisterRexMode.Extended or RegisterRexMode.Required ||
+                        instruction.Value4?.RegisterDefinition?.RexMode is RegisterRexMode.Extended or RegisterRexMode.Required;
                     if (needsRex)
                     {
-                        if (instruction.Value1?.RegisterDefinition?.RexMode == RegisterRexMode.Disallowed)
-                        {
-                            ErrorReporter.Report($"Cannot use register '{instruction.Value1.Register}' in an instruction requiring a REX prefix", instruction.Value1);
-                        }
-                        if (instruction.Value2?.RegisterDefinition?.RexMode == RegisterRexMode.Disallowed)
-                        {
-                            ErrorReporter.Report($"Cannot use register '{instruction.Value2.Register}' in an instruction requiring a REX prefix", instruction.Value2);
-                        }
+                        CheckDisallowedRex(instruction.Value1);
+                        CheckDisallowedRex(instruction.Value2);
+                        CheckDisallowedRex(instruction.Value3);
+                        CheckDisallowedRex(instruction.Value4);
                     }
                 }
             }
@@ -3806,8 +3762,23 @@ public static class TypeChecker
         }
     }
 
+    private static bool ResolveRegister(AssemblyValueAst value)
+    {
+        if (value?.Register == null) return true;
+        if (Assembly.Registers.TryGetValue(value.Register, out var register))
+        {
+            value.RegisterDefinition = register;
+            return true;
+        }
+        ErrorReporter.Report($"Unknown register '{value.Register}'", value);
+        return false;
+    }
+
     private static bool AssemblyArgumentMatches(AssemblyValueAst value, InstructionArgument arg)
     {
+        if (arg == null) return value == null;
+        if (value == null) return false;
+
         switch (arg.Kind)
         {
             case OperandKind.Immediate:
@@ -3849,6 +3820,14 @@ public static class TypeChecker
                 return value.RegisterDefinition.Type == arg.Type && value.RegisterDefinition.Size == arg.Size;
             default:
                 return false;
+        }
+    }
+
+    private static void CheckDisallowedRex(AssemblyValueAst value)
+    {
+        if (value?.RegisterDefinition?.RexMode == RegisterRexMode.Disallowed)
+        {
+            ErrorReporter.Report($"Cannot use register '{value.Register}' in an instruction requiring a REX prefix", value);
         }
     }
 

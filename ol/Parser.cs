@@ -3174,86 +3174,72 @@ public static class Parser
             return null;
         }
 
-        switch (enumerator.Current.Type)
+        if (enumerator.Current.Type == TokenType.SemiColon)
         {
-            case TokenType.Identifier:
-                instruction.Value1 = CreateAst<AssemblyValueAst>(enumerator);
-                instruction.Value1.Register = enumerator.Current.Value;
-                break;
-            case TokenType.Number:
-                instruction.Value1 = CreateAst<AssemblyValueAst>(enumerator);
-                instruction.Value1.Constant = ParseConstant(enumerator.Current, enumerator.FileIndex);
-                break;
-            case TokenType.OpenBracket:
-                instruction.Value1 = CreateAst<AssemblyValueAst>(enumerator);
-                if (!ParseAssemblyPointer(instruction.Value1, enumerator))
-                {
-                    return null;
-                }
-                break;
-            case TokenType.SemiColon:
+            return instruction;
+        }
+
+        for (var operandIndex = 0; operandIndex < 4; operandIndex++)
+        {
+            var value = ParseAssemblyValue(enumerator);
+            if (value == null)
+            {
+                return null;
+            }
+
+            switch (operandIndex)
+            {
+                case 0: instruction.Value1 = value; break;
+                case 1: instruction.Value2 = value; break;
+                case 2: instruction.Value3 = value; break;
+                case 3: instruction.Value4 = value; break;
+            }
+
+            if (!enumerator.MoveNext())
+            {
+                var expected = operandIndex < 3 ? "Expected comma or semicolon in instruction" : "Expected semicolon in instruction";
+                ErrorReporter.Report(expected, enumerator.FileIndex, enumerator.Last);
+                return null;
+            }
+
+            if (enumerator.Current.Type == TokenType.SemiColon)
+            {
                 return instruction;
-            default:
+            }
+
+            if (operandIndex == 3 || enumerator.Current.Type != TokenType.Comma)
+            {
                 ErrorReporter.Report($"Unexpected token '{enumerator.Current.Value}' in assembly block", enumerator.FileIndex, enumerator.Current);
                 return null;
-        }
+            }
 
-        if (!enumerator.MoveNext())
-        {
-            ErrorReporter.Report("Expected comma or semicolon in instruction", enumerator.FileIndex, enumerator.Last);
-            return null;
-        }
-
-        switch (enumerator.Current.Type)
-        {
-            case TokenType.Comma:
-                break;
-            case TokenType.SemiColon:
-                return instruction;
-            default:
-                ErrorReporter.Report($"Unexpected token '{enumerator.Current.Value}' in assembly block", enumerator.FileIndex, enumerator.Current);
+            if (!enumerator.MoveNext())
+            {
+                ErrorReporter.Report("Expected value in instruction", enumerator.FileIndex, enumerator.Last);
                 return null;
-        }
-
-        if (!enumerator.MoveNext())
-        {
-            ErrorReporter.Report("Expected value in instruction", enumerator.FileIndex, enumerator.Last);
-            return null;
-        }
-
-        instruction.Value2 = CreateAst<AssemblyValueAst>(enumerator);
-        switch (enumerator.Current.Type)
-        {
-            case TokenType.Identifier:
-                instruction.Value2.Register = enumerator.Current.Value;
-                break;
-            case TokenType.Number:
-                instruction.Value2.Constant = ParseConstant(enumerator.Current, enumerator.FileIndex);
-                break;
-            case TokenType.OpenBracket:
-                if (!ParseAssemblyPointer(instruction.Value2, enumerator))
-                {
-                    return null;
-                }
-                break;
-            default:
-                ErrorReporter.Report($"Unexpected token '{enumerator.Current.Value}' in assembly block", enumerator.FileIndex, enumerator.Current);
-                return null;
-        }
-
-        if (!enumerator.MoveNext())
-        {
-            ErrorReporter.Report("Expected semicolon in instruction", enumerator.FileIndex, enumerator.Last);
-            return null;
-        }
-
-        if (enumerator.Current.Type != TokenType.SemiColon)
-        {
-            ErrorReporter.Report($"Unexpected token '{enumerator.Current.Value}' in assembly block", enumerator.FileIndex, enumerator.Current);
-            return null;
+            }
         }
 
         return instruction;
+    }
+
+    private static AssemblyValueAst ParseAssemblyValue(TokenEnumerator enumerator)
+    {
+        var value = CreateAst<AssemblyValueAst>(enumerator);
+        switch (enumerator.Current.Type)
+        {
+            case TokenType.Identifier:
+                value.Register = enumerator.Current.Value;
+                return value;
+            case TokenType.Number:
+                value.Constant = ParseConstant(enumerator.Current, enumerator.FileIndex);
+                return value;
+            case TokenType.OpenBracket:
+                return ParseAssemblyPointer(value, enumerator) ? value : null;
+            default:
+                ErrorReporter.Report($"Unexpected token '{enumerator.Current.Value}' in assembly block", enumerator.FileIndex, enumerator.Current);
+                return null;
+        }
     }
 
     private static bool ParseAssemblyPointer(AssemblyValueAst value, TokenEnumerator enumerator)
