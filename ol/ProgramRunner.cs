@@ -803,7 +803,7 @@ public static unsafe class ProgramRunner
                         var bodyAssembly = new List<byte>(assembly.Instructions.Count * 3);
                         foreach (var instr in assembly.Instructions)
                         {
-                            WriteAssemblyInstruction(instr.Definition, instr.Value1?.RegisterDefinition, instr.Value2?.RegisterDefinition, bodyAssembly, instr.Value1?.Constant?.Value.UnsignedInteger, instr.Value2?.Constant?.Value.UnsignedInteger);
+                            WriteAssemblyInstruction(instr.Definition, instr.Value1?.RegisterDefinition, instr.Value2?.RegisterDefinition, bodyAssembly, instr.Value1?.Constant?.Value.UnsignedInteger, instr.Value2?.Constant?.Value.UnsignedInteger, instr.Value1?.Dereference ?? false, instr.Value2?.Dereference ?? false);
                         }
                         assembly.AssemblyBytes = bodyAssembly.ToArray();
                     }
@@ -848,16 +848,16 @@ public static unsafe class ProgramRunner
                             {
                                 if (outputValue.Type.Size == 4)
                                 {
-                                    WriteAssemblyInstruction(Assembly.Instructions["movss"][0], stagingRegister, output.RegisterDefinition, assemblyCode);
+                                    WriteAssemblyInstruction(Assembly.Instructions["movss"][0], stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
                                 }
                                 else
                                 {
-                                    WriteAssemblyInstruction(Assembly.Instructions["movsd"][0], stagingRegister, output.RegisterDefinition, assemblyCode);
+                                    WriteAssemblyInstruction(Assembly.Instructions["movsd"][0], stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
                                 }
                             }
                             else
                             {
-                                WriteAssemblyInstruction(movPointer, stagingRegister, output.RegisterDefinition, assemblyCode);
+                                WriteAssemblyInstruction(movPointer, stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
                             }
                         }
                     }
@@ -2101,116 +2101,174 @@ public static unsafe class ProgramRunner
     private delegate double DoubleMethod();
     private delegate IntPtr PtrMethod();
 
-    private static void WriteAssemblyInstruction(InstructionDefinition definition, RegisterDefinition register1, RegisterDefinition register2, List<byte> code, ulong? value1 = null, ulong? value2 = null)
+    private static void WriteAssemblyInstruction(InstructionDefinition definition, RegisterDefinition register1, RegisterDefinition register2, List<byte> code, ulong? value1 = null, ulong? value2 = null, bool deref1 = false, bool deref2 = false)
     {
-        var codeIndex = code.Count;
+        // var codeIndex = code.Count;
 
-        // Handle instructions with prefixes
-        if (definition.Prefix != 0)
-        {
-            code.Add(definition.Prefix);
-        }
+        RegisterDefinition regOp = null;
+        RegisterDefinition rmOp = null;
+        var rmDeref = false;
+        RegisterDefinition opcodeAddOp = null;
+        RegisterDefinition vvvvOp = null;
+        RegisterDefinition imm4Reg = null;
+        ulong? immVal = null;
+        byte immSize = 0;
 
-        // Handle rex addressing
-        var rex = definition.Rex;
-        if (definition.RMFirst)
+        void BindOperand(InstructionArgument arg, RegisterDefinition reg, ulong? val, bool deref)
         {
-            if (register1 != null && register1.Rex)
+            if (arg == null) return;
+            switch (arg.Encoding)
             {
-                rex |= 0x41; // Set REX.B
-            }
-            if (register2 != null && register2.Rex)
-            {
-                rex |= 0x44; // Set REX.R
+                case OperandEncoding.Reg:
+                    regOp = reg;
+                    break;
+                case OperandEncoding.RM:
+                    rmOp = reg;
+                    rmDeref = deref;
+                    break;
+                case OperandEncoding.OpcodeAdd:
+                    opcodeAddOp = reg;
+                    break;
+                case OperandEncoding.VexVvvv:
+                    vvvvOp = reg;
+                    break;
+                case OperandEncoding.Immediate:
+                    immVal = val;
+                    immSize = arg.Size;
+                    break;
+                case OperandEncoding.Imm4Reg:
+                    imm4Reg = reg;
+                    break;
             }
         }
-        else
+
+        BindOperand(definition.Value1, register1, value1, deref1);
+        BindOperand(definition.Value2, register2, value2, deref2);
+
+        if (definition.Scheme == EncodingScheme.Legacy)
         {
-            if (register1 != null && register1.Rex)
+            // Legacy prefixes
+            if ((definition.Prefix & LegacyPrefix.LockF0) != 0) code.Add(0xF0);
+            if ((definition.Prefix & LegacyPrefix.OperandSize66) != 0) code.Add(0x66);
+            if ((definition.Prefix & LegacyPrefix.RepF3) != 0) code.Add(0xF3);
+            if ((definition.Prefix & LegacyPrefix.RepneF2) != 0) code.Add(0xF2);
+
+            // REX prefix
+            byte rex = definition.RexW ? (byte)0x48 : (byte)0;
+            if (regOp?.RexMode == RegisterRexMode.Extended) rex |= 0x44; // REX.R
+            if (rmOp?.RexMode == RegisterRexMode.Extended || opcodeAddOp?.RexMode == RegisterRexMode.Extended) rex |= 0x41; // REX.B
+            if (regOp?.RexMode == RegisterRexMode.Required || rmOp?.RexMode == RegisterRexMode.Required || opcodeAddOp?.RexMode == RegisterRexMode.Required) rex |= 0x40;
+
+            if (rex != 0)
             {
-                rex |= 0x44; // Set REX.R
+                code.Add(rex);
             }
-            if (register2 != null && register2.Rex)
+
+            // Opcode escape map
+            switch (definition.Map)
             {
-                rex |= 0x41; // Set REX.B
+                case OpcodeMap.OF:
+                    code.Add(0x0F);
+                    break;
+                case OpcodeMap.OF38:
+                    code.Add(0x0F);
+                    code.Add(0x38);
+                    break;
+                case OpcodeMap.OF3A:
+                    code.Add(0x0F);
+                    code.Add(0x3A);
+                    break;
+            }
+        }
+        else // EncodingScheme.Vex
+        {
+            var r = regOp?.RexMode == RegisterRexMode.Extended;
+            var b = rmOp?.RexMode == RegisterRexMode.Extended || opcodeAddOp?.RexMode == RegisterRexMode.Extended;
+            var vvvv = vvvvOp != null ? (byte)((vvvvOp.RexMode == RegisterRexMode.Extended ? 8 : 0) | vvvvOp.Offset) : (byte)0;
+            byte pp = (definition.Prefix & LegacyPrefix.OperandSize66) != 0 ? (byte)1
+                    : (definition.Prefix & LegacyPrefix.RepF3) != 0 ? (byte)2
+                    : (definition.Prefix & LegacyPrefix.RepneF2) != 0 ? (byte)3
+                    : (byte)0;
+            byte mmmmm = (byte)definition.Map;
+            byte l = definition.Vex256 ? (byte)4 : (byte)0;
+
+            if (!b && !definition.RexW && mmmmm == (byte)OpcodeMap.OF)
+            {
+                // 2-byte VEX: 0xC5 [~R | ~vvvv(4) | L | pp(2)]
+                code.Add(0xC5);
+                code.Add((byte)((r ? 0 : 0x80) | ((~vvvv & 0x0F) << 3) | l | pp));
+            }
+            else
+            {
+                // 3-byte VEX: 0xC4 [~R | ~X | ~B | mmmmm(5)] [W | ~vvvv(4) | L | pp(2)]
+                code.Add(0xC4);
+                code.Add((byte)((r ? 0 : 0x80) | 0x40 | (b ? 0 : 0x20) | mmmmm));
+                code.Add((byte)((definition.RexW ? 0x80 : 0) | ((~vvvv & 0x0F) << 3) | l | pp));
             }
         }
 
-        if (rex != 0)
-        {
-            code.Add(rex);
-        }
-
-        // Write 0x0F if the instruction requires
-        if (definition.OF)
-        {
-            code.Add(0x0F);
-        }
-
-        // Determine the opcode(s)
+        // Primary opcode (+ fixed 2nd opcode byte if any)
         var opcode = definition.Opcode;
-        if (definition.AddRegisterToOpcode)
+        if (opcodeAddOp != null)
         {
-            opcode |= register1.Offset;
+            opcode |= opcodeAddOp.Offset;
         }
         code.Add(opcode);
-        if (definition.Opcode2 != 0)
+        if (definition.Opcode2.HasValue)
         {
-            code.Add(definition.Opcode2);
+            code.Add(definition.Opcode2.Value);
         }
 
-        // Write the ModR/M byte
-        if (!definition.AddRegisterToOpcode)
+        // ModR/M (+ SIB / disp8 for [rsp]/[r12] and [rbp]/[r13])
+        if (rmOp != null)
         {
-            var modrm = definition.Mod;
-
-            if (definition.HasExtension)
+            byte regField = definition.Extension ?? regOp?.Offset ?? 0;
+            if (!rmDeref)
             {
-                modrm |= definition.Extension;
-                modrm |= register1.Offset;
-                code.Add(modrm);
+                code.Add((byte)(0xC0 | (regField << 3) | rmOp.Offset));
             }
-            else if (register1 != null && register2 != null)
+            else if (rmOp.Offset == 5) // [rbp] or [r13] requires mod=01 + disp8=0
             {
-                if (definition.RMFirst)
-                {
-                    modrm |= register1.Offset;
-                    modrm |= (byte)(register2.Offset << 3);
-                }
-                else
-                {
-                    modrm |= (byte)(register1.Offset << 3);
-                    modrm |= register2.Offset;
-                }
-                code.Add(modrm);
+                code.Add((byte)(0x40 | (regField << 3) | 5));
+                code.Add(0x00);
+            }
+            else if (rmOp.Offset == 4) // [rsp] or [r12] requires SIB=0x24
+            {
+                code.Add((byte)((regField << 3) | 4));
+                code.Add(0x24);
+            }
+            else
+            {
+                code.Add((byte)((regField << 3) | rmOp.Offset));
             }
         }
 
-        // Write constants if necessary
-        if (value1.HasValue)
+        // 4-operand register immediate (AVX) or constant immediate
+        if (imm4Reg != null)
         {
-            WriteConstant(code, value1.Value);
-        }
-        else if (value2.HasValue)
-        {
-            WriteConstant(code, value2.Value);
+            byte regIdx = (byte)((imm4Reg.RexMode == RegisterRexMode.Extended ? 8 : 0) | imm4Reg.Offset);
+            code.Add((byte)(regIdx << 4));
         }
 
-        /*#if DEBUG
+        if (immVal.HasValue)
+        {
+            WriteConstant(code, immVal.Value, immSize);
+        }
+
+        /* #if DEBUG
         for (; codeIndex < code.Count; codeIndex++)
         {
             Console.Write($"{code[codeIndex]:x} ");
         }
         Console.Write("\n");
-        #endif*/
+        #endif */
     }
 
-    private static void WriteConstant(List<byte> code, ulong value)
+    private static void WriteConstant(List<byte> code, ulong value, byte size)
     {
-        for (var x = 0; x < 8; x++)
+        for (var x = 0; x < size; x++)
         {
-            var b = value & 0xFF;
-            code.Add((byte)b);
+            code.Add((byte)(value & 0xFF));
             value >>= 8;
         }
     }

@@ -1507,7 +1507,7 @@ public static unsafe class LLVMBackend
                                     if (instr.Value1.Dereference)
                                     {
                                         assemblyString.Append(' ');
-                                        assemblyString.Append(GetAddressSpace(instr.Definition.AddressSpace));
+                                        assemblyString.Append(GetAddressSpace(instr.Definition.Value1.MemorySize));
                                         assemblyString.Append(instr.Value1.Register);
                                         assemblyString.Append(']');
                                     }
@@ -1525,7 +1525,7 @@ public static unsafe class LLVMBackend
                                     if (instr.Value2.Dereference)
                                     {
                                         assemblyString.Append(", ");
-                                        assemblyString.Append(GetAddressSpace(instr.Definition.AddressSpace));
+                                        assemblyString.Append(GetAddressSpace(instr.Definition.Value2.MemorySize));
                                         assemblyString.Append(instr.Value2.Register);
                                         assemblyString.Append(']');
                                     }
@@ -2359,6 +2359,9 @@ public static unsafe class LLVMBackend
             1 => "byte ptr [",
             2 => "word ptr [",
             4 => "dword ptr [",
+            10 => "tbyte ptr [",
+            16 => "xmmword ptr [",
+            32 => "ymmword ptr [",
             _ => "qword ptr ["
         };
     }

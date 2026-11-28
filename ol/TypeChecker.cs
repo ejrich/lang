@@ -3761,6 +3761,23 @@ public static class TypeChecker
                 {
                     ErrorReporter.Report($"No instruction found for '{instruction.Instruction}' with given arguments", instruction);
                 }
+                else
+                {
+                    var needsRex = instruction.Definition.RexW ||
+                        instruction.Value1?.RegisterDefinition?.RexMode is RegisterRexMode.Extended or RegisterRexMode.Required ||
+                        instruction.Value2?.RegisterDefinition?.RexMode is RegisterRexMode.Extended or RegisterRexMode.Required;
+                    if (needsRex)
+                    {
+                        if (instruction.Value1?.RegisterDefinition?.RexMode == RegisterRexMode.Disallowed)
+                        {
+                            ErrorReporter.Report($"Cannot use register '{instruction.Value1.Register}' in an instruction requiring a REX prefix", instruction.Value1);
+                        }
+                        if (instruction.Value2?.RegisterDefinition?.RexMode == RegisterRexMode.Disallowed)
+                        {
+                            ErrorReporter.Report($"Cannot use register '{instruction.Value2.Register}' in an instruction requiring a REX prefix", instruction.Value2);
+                        }
+                    }
+                }
             }
         }
 
@@ -3791,17 +3808,48 @@ public static class TypeChecker
 
     private static bool AssemblyArgumentMatches(AssemblyValueAst value, InstructionArgument arg)
     {
-        if (arg.Constant)
+        switch (arg.Kind)
         {
-            return value.Constant != null;
+            case OperandKind.Immediate:
+                if (value.Constant == null) return false;
+                if (arg.SignedImmediate)
+                {
+                    var signed = value.Constant.Value.Integer;
+                    return arg.Size switch
+                    {
+                        1 => signed >= sbyte.MinValue && signed <= sbyte.MaxValue,
+                        2 => signed >= short.MinValue && signed <= short.MaxValue,
+                        4 => signed >= int.MinValue && signed <= int.MaxValue,
+                        _ => true
+                    };
+                }
+                else
+                {
+                    var unsigned = value.Constant.Value.UnsignedInteger;
+                    return arg.Size switch
+                    {
+                        1 => unsigned <= byte.MaxValue,
+                        2 => unsigned <= ushort.MaxValue,
+                        4 => unsigned <= uint.MaxValue,
+                        _ => true
+                    };
+                }
+            case OperandKind.FixedRegister:
+                return value.Constant == null && !value.Dereference && value.Register == arg.FixedRegister;
+            case OperandKind.Register:
+                return value.Constant == null && !value.Dereference && value.RegisterDefinition.Type == arg.Type && value.RegisterDefinition.Size == arg.Size;
+            case OperandKind.Memory:
+                return value.Constant == null && value.Dereference && value.RegisterDefinition.Type == RegisterType.General && value.RegisterDefinition.Size == 8;
+            case OperandKind.RegMem:
+                if (value.Constant != null) return false;
+                if (value.Dereference)
+                {
+                    return value.RegisterDefinition.Type == RegisterType.General && value.RegisterDefinition.Size == 8;
+                }
+                return value.RegisterDefinition.Type == arg.Type && value.RegisterDefinition.Size == arg.Size;
+            default:
+                return false;
         }
-
-        if (value.Constant != null)
-        {
-            return false;
-        }
-
-        return value.Dereference == arg.Memory && value.RegisterDefinition.Type == arg.Type && value.RegisterDefinition.Size == arg.RegisterSize;
     }
 
     private static void VerifySwitch(SwitchAst switchAst, IFunction currentFunction, IScope scope, bool inDefer, bool canBreak)
