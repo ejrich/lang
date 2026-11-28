@@ -767,13 +767,26 @@ public static unsafe class ProgramRunner
                     RegisterDefinition stagingRegister = null;
                     if (assembly.FindStagingInputRegister)
                     {
-                        foreach (var (register, definition) in Assembly.Registers)
+                        foreach (var (_, definition) in Assembly.Registers)
                         {
                             if (definition.Type != RegisterType.General)
                             {
                                 break;
                             }
-                            if (!assembly.InRegisters.ContainsKey(register))
+                            if (definition.Size != 8 || (definition.Offset == 4 && definition.RexMode == RegisterRexMode.None))
+                            {
+                                continue;
+                            }
+                            var inInputs = false;
+                            foreach (var (_, input) in assembly.InRegisters)
+                            {
+                                if (SamePhysicalRegister(input.RegisterDefinition, definition))
+                                {
+                                    inInputs = true;
+                                    break;
+                                }
+                            }
+                            if (!inInputs)
                             {
                                 stagingRegister = definition;
                                 break;
@@ -803,7 +816,7 @@ public static unsafe class ProgramRunner
                         var bodyAssembly = new List<byte>(assembly.Instructions.Count * 3);
                         foreach (var instr in assembly.Instructions)
                         {
-                            WriteAssemblyInstruction(instr.Definition, instr.Value1?.RegisterDefinition, instr.Value2?.RegisterDefinition, bodyAssembly, instr.Value1?.Constant?.Value.UnsignedInteger, instr.Value2?.Constant?.Value.UnsignedInteger, instr.Value1?.Dereference ?? false, instr.Value2?.Dereference ?? false);
+                            WriteAssemblyInstruction(instr, bodyAssembly);
                         }
                         assembly.AssemblyBytes = bodyAssembly.ToArray();
                     }
@@ -819,10 +832,14 @@ public static unsafe class ProgramRunner
                             {
                                 break;
                             }
+                            if (definition.Size != 8 || (definition.Offset == 4 && definition.RexMode == RegisterRexMode.None))
+                            {
+                                continue;
+                            }
                             var inOutputs = false;
                             foreach (var output in assembly.OutValues)
                             {
-                                if (output.RegisterDefinition == definition)
+                                if (SamePhysicalRegister(output.RegisterDefinition, definition))
                                 {
                                     inOutputs = true;
                                     break;
@@ -837,7 +854,7 @@ public static unsafe class ProgramRunner
                         Debug.Assert(stagingRegister != null, "Unable to set staging register for capturing outputs");
 
                         i = 0;
-                        var movPointer = Assembly.Instructions["mov"][1];
+                        var movDefs = Assembly.Instructions["mov"];
                         foreach (var output in assembly.OutValues)
                         {
                             var outputValue = instruction.Value2.Values[i++];
@@ -857,7 +874,14 @@ public static unsafe class ProgramRunner
                             }
                             else
                             {
-                                WriteAssemblyInstruction(movPointer, stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
+                                var movStore = output.RegisterDefinition.Size switch
+                                {
+                                    1 => movDefs[7],
+                                    2 => movDefs[5],
+                                    4 => movDefs[3],
+                                    _ => movDefs[1]
+                                };
+                                WriteAssemblyInstruction(movStore, stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
                             }
                         }
                     }
@@ -2101,7 +2125,43 @@ public static unsafe class ProgramRunner
     private delegate double DoubleMethod();
     private delegate IntPtr PtrMethod();
 
-    private static void WriteAssemblyInstruction(InstructionDefinition definition, RegisterDefinition register1, RegisterDefinition register2, List<byte> code, ulong? value1 = null, ulong? value2 = null, bool deref1 = false, bool deref2 = false)
+    private static bool SamePhysicalRegister(RegisterDefinition a, RegisterDefinition b) =>
+        a.Type == b.Type && a.Offset == b.Offset && (a.RexMode == RegisterRexMode.Extended) == (b.RexMode == RegisterRexMode.Extended);
+
+    private static void WriteAssemblyInstruction(AssemblyInstructionAst instr, List<byte> code)
+    {
+        WriteAssemblyInstruction(
+            instr.Definition,
+            instr.Value1?.RegisterDefinition,
+            instr.Value2?.RegisterDefinition,
+            code,
+            instr.Value1?.Constant?.Value.UnsignedInteger,
+            instr.Value2?.Constant?.Value.UnsignedInteger,
+            instr.Value1?.Dereference ?? false,
+            instr.Value2?.Dereference ?? false,
+            instr.Value3?.RegisterDefinition,
+            instr.Value4?.RegisterDefinition,
+            instr.Value3?.Constant?.Value.UnsignedInteger,
+            instr.Value4?.Constant?.Value.UnsignedInteger,
+            instr.Value3?.Dereference ?? false,
+            instr.Value4?.Dereference ?? false);
+    }
+
+    private static void WriteAssemblyInstruction(
+        InstructionDefinition definition,
+        RegisterDefinition register1,
+        RegisterDefinition register2,
+        List<byte> code,
+        ulong? value1 = null,
+        ulong? value2 = null,
+        bool deref1 = false,
+        bool deref2 = false,
+        RegisterDefinition register3 = null,
+        RegisterDefinition register4 = null,
+        ulong? value3 = null,
+        ulong? value4 = null,
+        bool deref3 = false,
+        bool deref4 = false)
     {
         // var codeIndex = code.Count;
 
@@ -2144,6 +2204,8 @@ public static unsafe class ProgramRunner
 
         BindOperand(definition.Value1, register1, value1, deref1);
         BindOperand(definition.Value2, register2, value2, deref2);
+        BindOperand(definition.Value3, register3, value3, deref3);
+        BindOperand(definition.Value4, register4, value4, deref4);
 
         if (definition.Scheme == EncodingScheme.Legacy)
         {
