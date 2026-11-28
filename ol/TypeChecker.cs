@@ -3689,7 +3689,8 @@ public static class TypeChecker
         // Verify the instructions in the body of the assembly block
         foreach (var instruction in assembly.Instructions)
         {
-            if (!Assembly.Instructions.TryGetValue(instruction.Instruction, out var definitions))
+            var definitions = Assembly.GetInstructions(instruction.Instruction);
+            if (definitions == null)
             {
                 ErrorReporter.Report($"Unknown instruction '{instruction.Instruction}'", instruction);
             }

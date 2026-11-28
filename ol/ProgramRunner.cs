@@ -761,7 +761,8 @@ public static unsafe class ProgramRunner
 
                     var estimatedBytes = assembly.InRegisters.Count * 10 + assembly.Instructions.Count * 3 + assembly.OutValues.Count * 10;
                     var assemblyCode = new List<byte>(estimatedBytes);
-                    var mov = Assembly.Instructions["mov"][0];
+                    var movDefs = Assembly.GetInstructions("mov");
+                    var mov = movDefs[0];
 
                     // Declare the inputs and write the assembly instructions
                     RegisterDefinition stagingRegister = null;
@@ -807,7 +808,7 @@ public static unsafe class ProgramRunner
                         else
                         {
                             WriteAssemblyInstruction(mov, stagingRegister, null, assemblyCode, null, value.ULong);
-                            WriteAssemblyInstruction(Assembly.Instructions["movq"][0], input.RegisterDefinition, stagingRegister, assemblyCode);
+                            WriteAssemblyInstruction(Assembly.GetInstructions("movq")[0], input.RegisterDefinition, stagingRegister, assemblyCode);
                         }
                     }
 
@@ -854,7 +855,6 @@ public static unsafe class ProgramRunner
                         Debug.Assert(stagingRegister != null, "Unable to set staging register for capturing outputs");
 
                         i = 0;
-                        var movDefs = Assembly.Instructions["mov"];
                         foreach (var output in assembly.OutValues)
                         {
                             var outputValue = instruction.Value2.Values[i++];
@@ -865,11 +865,11 @@ public static unsafe class ProgramRunner
                             {
                                 if (outputValue.Type.Size == 4)
                                 {
-                                    WriteAssemblyInstruction(Assembly.Instructions["movss"][0], stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
+                                    WriteAssemblyInstruction(Assembly.GetInstructions("movss")[0], stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
                                 }
                                 else
                                 {
-                                    WriteAssemblyInstruction(Assembly.Instructions["movsd"][0], stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
+                                    WriteAssemblyInstruction(Assembly.GetInstructions("movsd")[0], stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
                                 }
                             }
                             else
