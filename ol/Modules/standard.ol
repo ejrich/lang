@@ -1678,6 +1678,173 @@ add_exit_callback(ExitCallback callback) {
     array_insert(exit_callbacks, callback);
 }
 
+enum CpuFeatures : u64 {
+    None            = 0x0;
+    SSE             = 0x1;
+    SSE2            = 0x2;
+    SSE3            = 0x4;
+    SSSE3           = 0x8;
+    SSE4_1          = 0x10;
+    SSE4_2          = 0x20;
+    PCLMULQDQ       = 0x40;
+    FMA             = 0x80;
+    CMPXCHG16B      = 0x100;
+    MOVBE           = 0x200;
+    POPCNT          = 0x400;
+    AES             = 0x800;
+    F16C            = 0x1000;
+    RDRAND          = 0x2000;
+    AVX             = 0x4000;
+    AVX2            = 0x8000;
+    BMI1            = 0x10000;
+    BMI2            = 0x20000;
+    RDSEED          = 0x40000;
+    ADX             = 0x80000;
+    CLFLUSHOPT      = 0x100000;
+    SHA             = 0x200000;
+    AVX512F         = 0x400000;
+    AVX512DQ        = 0x800000;
+    AVX512IFMA      = 0x1000000;
+    AVX512CD        = 0x2000000;
+    AVX512BW        = 0x4000000;
+    AVX512VL        = 0x8000000;
+    AVX512VBMI      = 0x10000000;
+    AVX512VBMI2     = 0x20000000;
+    VAES            = 0x40000000;
+    VPCLMULQDQ      = 0x80000000;
+    AVX512VNNI      = 0x100000000;
+    AVX512BITALG    = 0x200000000;
+    AVX512VPOPCNTDQ = 0x400000000;
+    LZCNT           = 0x800000000;
+    RDTSCP          = 0x1000000000;
+}
+
+CpuFeatures get_cpu_features() {
+    features: CpuFeatures;
+
+    max_leaf: u32;
+    asm {
+        in eax, 0;
+        push rbx;
+        cpuid;
+        pop rbx;
+        out max_leaf, eax;
+    }
+
+    os_avx, os_avx512: bool;
+
+    if max_leaf >= 1 {
+        leaf1_ecx: u32 = 0;
+        leaf1_edx: u32 = 0;
+        asm {
+            in eax, 1;
+            push rbx;
+            cpuid;
+            pop rbx;
+            out leaf1_ecx, ecx;
+            out leaf1_edx, edx;
+        }
+
+        if (leaf1_edx & 0x02000000) != 0 features |= CpuFeatures.SSE;
+        if (leaf1_edx & 0x04000000) != 0 features |= CpuFeatures.SSE2;
+        if (leaf1_ecx & 0x00000001) != 0 features |= CpuFeatures.SSE3;
+        if (leaf1_ecx & 0x00000002) != 0 features |= CpuFeatures.PCLMULQDQ;
+        if (leaf1_ecx & 0x00000200) != 0 features |= CpuFeatures.SSSE3;
+        if (leaf1_ecx & 0x00002000) != 0 features |= CpuFeatures.CMPXCHG16B;
+        if (leaf1_ecx & 0x00080000) != 0 features |= CpuFeatures.SSE4_1;
+        if (leaf1_ecx & 0x00100000) != 0 features |= CpuFeatures.SSE4_2;
+        if (leaf1_ecx & 0x00400000) != 0 features |= CpuFeatures.MOVBE;
+        if (leaf1_ecx & 0x00800000) != 0 features |= CpuFeatures.POPCNT;
+        if (leaf1_ecx & 0x02000000) != 0 features |= CpuFeatures.AES;
+        if (leaf1_ecx & 0x40000000) != 0 features |= CpuFeatures.RDRAND;
+
+        // Check OSXSAVE (ECX bit 27) and XCR0 state for AVX / AVX-512
+        if (leaf1_ecx & 0x08000000) != 0 {
+            xcr0_eax: u32 = 0;
+            asm {
+                in ecx, 0;
+                xgetbv;
+                out xcr0_eax, eax;
+            }
+            os_avx = (xcr0_eax & 0x06) == 0x06;
+            os_avx512 = (xcr0_eax & 0xE6) == 0xE6;
+        }
+
+        if os_avx {
+            if (leaf1_ecx & 0x10000000) != 0 features |= CpuFeatures.AVX;
+            if (leaf1_ecx & 0x00001000) != 0 features |= CpuFeatures.FMA;
+            if (leaf1_ecx & 0x20000000) != 0 features |= CpuFeatures.F16C;
+        }
+    }
+
+    if max_leaf >= 7 {
+        leaf7_ebx, leaf7_ecx: u32;
+        asm {
+            in eax, 7;
+            in ecx, 0;
+            push rbx;
+            cpuid;
+            mov r8d, ebx;
+            pop rbx;
+            out leaf7_ebx, r8d;
+            out leaf7_ecx, ecx;
+        }
+
+        if (leaf7_ebx & 0x00000008) != 0 features |= CpuFeatures.BMI1;
+        if (leaf7_ebx & 0x00000100) != 0 features |= CpuFeatures.BMI2;
+        if (leaf7_ebx & 0x00040000) != 0 features |= CpuFeatures.RDSEED;
+        if (leaf7_ebx & 0x00080000) != 0 features |= CpuFeatures.ADX;
+        if (leaf7_ebx & 0x00800000) != 0 features |= CpuFeatures.CLFLUSHOPT;
+        if (leaf7_ebx & 0x20000000) != 0 features |= CpuFeatures.SHA;
+
+        if os_avx {
+            if (leaf7_ebx & 0x00000020) != 0 features |= CpuFeatures.AVX2;
+            if (leaf7_ecx & 0x00000200) != 0 features |= CpuFeatures.VAES;
+            if (leaf7_ecx & 0x00000400) != 0 features |= CpuFeatures.VPCLMULQDQ;
+        }
+
+        if os_avx512 {
+            if (leaf7_ebx & 0x00010000) != 0 features |= CpuFeatures.AVX512F;
+            if (leaf7_ebx & 0x00020000) != 0 features |= CpuFeatures.AVX512DQ;
+            if (leaf7_ebx & 0x00200000) != 0 features |= CpuFeatures.AVX512IFMA;
+            if (leaf7_ebx & 0x10000000) != 0 features |= CpuFeatures.AVX512CD;
+            if (leaf7_ebx & 0x40000000) != 0 features |= CpuFeatures.AVX512BW;
+            if (leaf7_ebx & 0x80000000) != 0 features |= CpuFeatures.AVX512VL;
+            if (leaf7_ecx & 0x00000002) != 0 features |= CpuFeatures.AVX512VBMI;
+            if (leaf7_ecx & 0x00000040) != 0 features |= CpuFeatures.AVX512VBMI2;
+            if (leaf7_ecx & 0x00000800) != 0 features |= CpuFeatures.AVX512VNNI;
+            if (leaf7_ecx & 0x00001000) != 0 features |= CpuFeatures.AVX512BITALG;
+            if (leaf7_ecx & 0x00004000) != 0 features |= CpuFeatures.AVX512VPOPCNTDQ;
+        }
+    }
+
+    max_ext_leaf: u32;
+    asm {
+        in eax, 0x80000000;
+        push rbx;
+        cpuid;
+        pop rbx;
+        out max_ext_leaf, eax;
+    }
+
+    if max_ext_leaf >= 0x80000001 {
+        ext1_ecx, ext1_edx: u32;
+        asm {
+            in eax, 0x80000001;
+            push rbx;
+            cpuid;
+            pop rbx;
+            out ext1_ecx, ecx;
+            out ext1_edx, edx;
+        }
+
+        if (ext1_ecx & 0x00000020) != 0 features |= CpuFeatures.LZCNT;
+        if (ext1_edx & 0x08000000) != 0 features |= CpuFeatures.RDTSCP;
+    }
+
+    return features;
+}
+
 #private
 
 int file_entry_compare(FileEntry a, FileEntry b) {
