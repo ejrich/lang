@@ -3701,9 +3701,30 @@ public static class TypeChecker
             valid &= ResolveRegister(instruction.Value3);
             valid &= ResolveRegister(instruction.Value4);
 
+            if (instruction.MaskRegister != null)
+            {
+                if (Assembly.Registers.TryGetValue(instruction.MaskRegister, out var maskReg) &&
+                    maskReg.Type == RegisterType.Opmask && maskReg.Offset != 0)
+                {
+                    instruction.MaskRegisterDefinition = maskReg;
+                }
+                else
+                {
+                    valid = false;
+                    ErrorReporter.Report($"Expected mask register k1-k7, but got '{instruction.MaskRegister}'", instruction);
+                }
+
+                if (instruction.ZeroMasking && (instruction.Value1?.Dereference ?? false))
+                {
+                    valid = false;
+                    ErrorReporter.Report("Zero-masking '{z}' cannot be used with a memory destination", instruction);
+                }
+            }
+
             if (valid && definitions != null)
             {
                 var needsEvex =
+                    instruction.MaskRegister != null ||
                     (instruction.Value1?.RegisterDefinition?.EvexHigh ?? false) ||
                     (instruction.Value2?.RegisterDefinition?.EvexHigh ?? false) ||
                     (instruction.Value3?.RegisterDefinition?.EvexHigh ?? false) ||

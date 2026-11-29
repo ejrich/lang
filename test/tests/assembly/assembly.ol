@@ -354,4 +354,66 @@ test_avx512() {
         out m_out, edx;
     }
     assert(m_out == 0x000F, "AVX-512 opmask kmovw/kandw failed");
+
+    // Merge-masking {k1}: even lanes (0x5555) get a + b, odd lanes keep b
+    merge_out: Array<float>[16];
+    merge_mask: u32 = 0x5555;
+    asm {
+        in rax, a.data;
+        in rcx, b.data;
+        in rdx, merge_out.data;
+        in r8d, merge_mask;
+        kmovw k1, r8d;
+        vmovups zmm17, [rax];
+        vmovups zmm25, [rcx];
+        vmovups zmm20, zmm25;
+        vaddps zmm20 {k1}, zmm17, zmm25;
+        vmovups [rdx], zmm20;
+        vzeroupper;
+    }
+    each i in 0..15 {
+        expected: float = cast(float, (i + 1) * 10);
+        if i % 2 == 0 expected = cast(float, (i + 1) * 11);
+        assert(merge_out[i] == expected, "AVX-512 merge-masking {k1} failed");
+    }
+
+    // Zero-masking {k1}{z}: lanes 0..7 (0x00FF) get a + b, lanes 8..15 become 0.0
+    zero_out: Array<float>[16];
+    zero_mask: u32 = 0x00FF;
+    asm {
+        in rax, a.data;
+        in rcx, b.data;
+        in rdx, zero_out.data;
+        in r8d, zero_mask;
+        kmovw k1, r8d;
+        vmovups zmm17, [rax];
+        vmovups zmm25, [rcx];
+        vaddps zmm20 {k1}{z}, zmm17, zmm25;
+        vmovups [rdx], zmm20;
+        vzeroupper;
+    }
+    each i in 0..15 {
+        expected: float = 0.0;
+        if i < 8 expected = cast(float, (i + 1) * 11);
+        assert(zero_out[i] == expected, "AVX-512 zero-masking {k1}{z} failed");
+    }
+
+    // Masked memory store: only first 4 lanes (0x000F) written to memory
+    store_out: Array<float>[16];
+    each i in 0..15 store_out[i] = -1.0;
+    store_mask: u32 = 0x000F;
+    asm {
+        in rax, a.data;
+        in rdx, store_out.data;
+        in r8d, store_mask;
+        kmovw k1, r8d;
+        vmovups zmm20, [rax];
+        vmovups [rdx] {k1}, zmm20;
+        vzeroupper;
+    }
+    each i in 0..15 {
+        expected: float = -1.0;
+        if i < 4 expected = cast(float, i + 1);
+        assert(store_out[i] == expected, "AVX-512 masked store {k1} failed");
+    }
 }

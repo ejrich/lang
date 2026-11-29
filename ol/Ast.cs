@@ -682,6 +682,9 @@ public class AssemblyInstructionAst : IAst
     public AssemblyValueAst Value2 { get; set; }
     public AssemblyValueAst Value3 { get; set; }
     public AssemblyValueAst Value4 { get; set; }
+    public string MaskRegister { get; set; }
+    public RegisterDefinition MaskRegisterDefinition { get; set; }
+    public bool ZeroMasking { get; set; }
     public InstructionDefinition Definition { get; set; }
 }
 

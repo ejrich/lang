@@ -2144,7 +2144,9 @@ public static unsafe class ProgramRunner
             instr.Value3?.Constant?.Value.UnsignedInteger,
             instr.Value4?.Constant?.Value.UnsignedInteger,
             instr.Value3?.Dereference ?? false,
-            instr.Value4?.Dereference ?? false);
+            instr.Value4?.Dereference ?? false,
+            instr.MaskRegisterDefinition,
+            instr.ZeroMasking);
     }
 
     private static void WriteAssemblyInstruction(
@@ -2161,7 +2163,9 @@ public static unsafe class ProgramRunner
         ulong? value3 = null,
         ulong? value4 = null,
         bool deref3 = false,
-        bool deref4 = false)
+        bool deref4 = false,
+        RegisterDefinition maskReg = null,
+        bool zeroMasking = false)
     {
         // var codeIndex = code.Count;
 
@@ -2282,12 +2286,14 @@ public static unsafe class ProgramRunner
                     : (byte)0;
             byte mm = (byte)definition.Map;
             byte ll = (byte)definition.Length;
+            byte aaa = (byte)(maskReg?.Offset ?? 0);
+            byte z = zeroMasking ? (byte)0x80 : (byte)0;
 
-            // 4-byte EVEX: 0x62 [~R | ~X | ~B | ~R' | 00 | mm(2)] [W | ~vvvv(4) | 1 | pp(2)] [z(0) | L'L(2) | b(0) | ~V' | aaa(000)]
+            // 4-byte EVEX: 0x62 [~R | ~X | ~B | ~R' | 00 | mm(2)] [W | ~vvvv(4) | 1 | pp(2)] [z | L'L(2) | b(0) | ~V' | aaa(3)]
             code.Add(0x62);
             code.Add((byte)((r ? 0 : 0x80) | (x ? 0 : 0x40) | (b ? 0 : 0x20) | (rp ? 0 : 0x10) | (mm & 0x03)));
             code.Add((byte)((definition.RexW ? 0x80 : 0) | ((~vvvv & 0x0F) << 3) | 0x04 | pp));
-            code.Add((byte)((ll << 5) | (vp ? 0 : 0x08)));
+            code.Add((byte)(z | (ll << 5) | (vp ? 0 : 0x08) | (aaa & 0x07)));
         }
 
         // Primary opcode (+ fixed 2nd opcode byte if any)

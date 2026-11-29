@@ -1503,6 +1503,14 @@ public static unsafe class LLVMBackend
                             {
                                 assemblyString.Append(instr.Instruction);
                                 AppendOperand(assemblyString, instr.Value1, instr.Definition.Value1, true);
+                                if (instr.MaskRegister != null)
+                                {
+                                    assemblyString.AppendFormat(" {{{0}}}", instr.MaskRegister);
+                                    if (instr.ZeroMasking)
+                                    {
+                                        assemblyString.Append("{z}");
+                                    }
+                                }
                                 AppendOperand(assemblyString, instr.Value2, instr.Definition.Value2, false);
                                 AppendOperand(assemblyString, instr.Value3, instr.Definition.Value3, false);
                                 AppendOperand(assemblyString, instr.Value4, instr.Definition.Value4, false);

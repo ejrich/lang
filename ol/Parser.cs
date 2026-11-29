@@ -3202,6 +3202,20 @@ public static class Parser
                 return null;
             }
 
+            if (operandIndex == 0 && enumerator.Current.Type == TokenType.OpenBrace)
+            {
+                if (!ParseAssemblyMask(instruction, enumerator))
+                {
+                    return null;
+                }
+
+                if (!enumerator.MoveNext())
+                {
+                    ErrorReporter.Report("Expected comma or semicolon in instruction", enumerator.FileIndex, enumerator.Last);
+                    return null;
+                }
+            }
+
             if (enumerator.Current.Type == TokenType.SemiColon)
             {
                 return instruction;
@@ -3221,6 +3235,42 @@ public static class Parser
         }
 
         return instruction;
+    }
+
+    private static bool ParseAssemblyMask(AssemblyInstructionAst instruction, TokenEnumerator enumerator)
+    {
+        if (!enumerator.MoveNext() || enumerator.Current.Type != TokenType.Identifier)
+        {
+            ErrorReporter.Report("Expected mask register (k1-k7) inside '{...}'", enumerator.FileIndex, enumerator.Current);
+            return false;
+        }
+        instruction.MaskRegister = enumerator.Current.Value;
+
+        if (!enumerator.MoveNext() || enumerator.Current.Type != TokenType.CloseBrace)
+        {
+            ErrorReporter.Report("Expected '}' after mask register", enumerator.FileIndex, enumerator.Current);
+            return false;
+        }
+
+        // Optional {z} zero-masking decorator
+        if (enumerator.Peek(out var nextToken) && nextToken.Type == TokenType.OpenBrace)
+        {
+            enumerator.MoveNext(); // '{'
+            if (!enumerator.MoveNext() || enumerator.Current.Type != TokenType.Identifier || enumerator.Current.Value != "z")
+            {
+                ErrorReporter.Report("Expected 'z' inside zero-masking decorator '{z}'", enumerator.FileIndex, enumerator.Current);
+                return false;
+            }
+            instruction.ZeroMasking = true;
+
+            if (!enumerator.MoveNext() || enumerator.Current.Type != TokenType.CloseBrace)
+            {
+                ErrorReporter.Report("Expected '}' after 'z'", enumerator.FileIndex, enumerator.Current);
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static AssemblyValueAst ParseAssemblyValue(TokenEnumerator enumerator)
