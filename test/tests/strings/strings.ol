@@ -30,13 +30,15 @@ string_compare() {
 }
 
 string_indexing() {
-    a := "Hello world!";
+    a := allocate_string("Hello world!");
+    defer default_free(a.data);
     a[2] = 'e';
 
     print("%\n", a);
     assert(a == "Heelo world!");
 
-    b: StringStruct = {foo = 12; bar = "Hey what's up";}
+    b: StringStruct = {foo = 12; bar = allocate_string("Hey what's up");}
+    defer default_free(b.bar.data);
     b.bar[2] = 'e';
 
     print("%\n", b.bar);

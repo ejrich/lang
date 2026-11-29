@@ -2,7 +2,6 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using LLVMSharp.Interop;
 
 namespace ol;
 
@@ -106,7 +105,6 @@ public class ConstantString
     public string Value { get; set; }
     public IntPtr RawPointer { get; set; }
     public IntPtr Pointer { get; set; }
-    public LLVMValueRef LLVMValue { get; set; }
 }
 
 [StructLayout(LayoutKind.Explicit)]

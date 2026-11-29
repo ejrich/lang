@@ -24,6 +24,7 @@ public static unsafe class LLVMBackend
     private static LLVMValueRef[] _globals;
     private static LLVMValueRef[] _functions;
     private static LLVMValueRef[] _fileNames;
+    private static Dictionary<string, LLVMValueRef> _strings;
     private static Queue<(LLVMValueRef, FunctionIR)> _functionsToWrite;
 
     private static LLVMTypeRef _structTypeInfoType;
@@ -87,6 +88,7 @@ public static unsafe class LLVMBackend
         _functionTypes = new LLVMTypeRef[Program.Functions.Count];
         _functions = new LLVMValueRef[Program.Functions.Count];
         _fileNames = new LLVMValueRef[BuildSettings.Files.Count];
+        _strings = new();
         _functionsToWrite = new();
 
         _structTypeInfoType = CreateStruct("StructTypeInfo");
@@ -2211,7 +2213,7 @@ public static unsafe class LLVMBackend
             case TypeKind.Float:
                 return LLVMValueRef.CreateConstReal(_types[value.Type.TypeIndex], value.ConstantValue.Double);
             default:
-                return GetString(value.ConstantString, value.UseRawString);
+                return GetString(value.ConstantString.Value, value.UseRawString);
         }
     }
 
@@ -2271,15 +2273,16 @@ public static unsafe class LLVMBackend
         return LLVMValueRef.CreateConstArray(elementType, values);
     }
 
-    private static LLVMValueRef GetString(string value, bool useRawString = false, bool constant = true)
+    private static LLVMValueRef GetString(string value, bool useRawString = false)
     {
-        var stringValue = _context.GetConstString(value, false);
-        var stringGlobal = _module.AddGlobal(LLVM.TypeOf(stringValue), "str");
-        if (constant)
+        if (!_strings.TryGetValue(value, out var stringGlobal))
         {
+            var stringValue = _context.GetConstString(value, false);
+            stringGlobal = _module.AddGlobal(LLVM.TypeOf(stringValue), "str");
             SetPrivateConstant(stringGlobal);
+            LLVM.SetInitializer(stringGlobal, stringValue);
+            _strings[value] = stringGlobal;
         }
-        LLVM.SetInitializer(stringGlobal, stringValue);
 
         if (useRawString)
         {
@@ -2288,25 +2291,6 @@ public static unsafe class LLVMBackend
 
         var length = LLVMValueRef.CreateConstInt(LLVM.Int64Type(), (ulong)value.Length);
         Span<LLVMValueRef> fields = stackalloc []{length, stringGlobal};
-        return LLVMValueRef.CreateConstNamedStruct(_stringType, fields);
-    }
-
-    private static LLVMValueRef GetString(ConstantString value, bool useRawString)
-    {
-        if (value.LLVMValue == null)
-        {
-            var stringValue = _context.GetConstString(value.Value, false);
-            var stringGlobal = value.LLVMValue =  _module.AddGlobal(LLVM.TypeOf(stringValue), "str");
-            LLVM.SetInitializer(stringGlobal, stringValue);
-        }
-
-        if (useRawString)
-        {
-            return value.LLVMValue;
-        }
-
-        var length = LLVMValueRef.CreateConstInt(LLVM.Int64Type(), (ulong)value.Value.Length);
-        Span<LLVMValueRef> fields = stackalloc []{length, value.LLVMValue};
         return LLVMValueRef.CreateConstNamedStruct(_stringType, fields);
     }
 
