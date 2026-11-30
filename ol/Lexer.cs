@@ -1,38 +1,42 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 
 namespace ol;
 
 public static class Lexer
 {
-    private static readonly FrozenDictionary<string, TokenType>.AlternateLookup<ReadOnlySpan<char>> _reservedTokens = new Dictionary<string, TokenType>
+    private static readonly FrozenDictionary<string, (TokenType type, string keyword)>.AlternateLookup<ReadOnlySpan<char>> _reservedTokens = new Dictionary<string, (TokenType type, string keyword)>
     {
-        {"return", TokenType.Return},
-        {"true", TokenType.Boolean},
-        {"false", TokenType.Boolean},
-        {"if", TokenType.If},
-        {"else", TokenType.Else},
-        {"while", TokenType.While},
-        {"each", TokenType.Each},
-        {"in", TokenType.In},
-        {"out", TokenType.Out},
-        {"struct", TokenType.Struct},
-        {"enum", TokenType.Enum},
-        {"union", TokenType.Union},
-        {"interface", TokenType.Interface},
-        {"null", TokenType.Null},
-        {"cast", TokenType.Cast},
-        {"operator", TokenType.Operator},
-        {"break", TokenType.Break},
-        {"continue", TokenType.Continue},
-        {"asm", TokenType.Asm},
-        {"switch", TokenType.Switch},
-        {"case", TokenType.Case},
-        {"default", TokenType.Default},
-        {"defer", TokenType.Defer},
+        {"return", (TokenType.Return, "return")},
+        {"true", (TokenType.Boolean, "true")},
+        {"false", (TokenType.Boolean, "false")},
+        {"if", (TokenType.If, "if")},
+        {"else", (TokenType.Else, "else")},
+        {"while", (TokenType.While, "while")},
+        {"each", (TokenType.Each, "each")},
+        {"in", (TokenType.In, "in")},
+        {"out", (TokenType.Out, "out")},
+        {"struct", (TokenType.Struct, "struct")},
+        {"enum", (TokenType.Enum, "enum")},
+        {"union", (TokenType.Union, "union")},
+        {"interface", (TokenType.Interface, "interface")},
+        {"null", (TokenType.Null, "null")},
+        {"cast", (TokenType.Cast, "cast")},
+        {"operator", (TokenType.Operator, "operator")},
+        {"break", (TokenType.Break, "break")},
+        {"continue", (TokenType.Continue, "continue")},
+        {"asm", (TokenType.Asm, "asm")},
+        {"switch", (TokenType.Switch, "switch")},
+        {"case", (TokenType.Case, "case")},
+        {"default", (TokenType.Default, "default")},
+        {"defer", (TokenType.Defer, "defer")},
     }.ToFrozenDictionary().GetAlternateLookup<ReadOnlySpan<char>>();
+
+    private static readonly ConcurrentDictionary<char, string> _characterStrings = new();
 
     public static List<Token> LoadFileTokens(string filePath, int fileIndex)
     {
@@ -46,7 +50,8 @@ public static class Lexer
 
     public static void ParseTokens(ReadOnlySpan<char> fileText, int fileIndex, List<Token> tokens, uint line = 1)
     {
-        var stringCache = new Dictionary<string, string>().GetAlternateLookup<ReadOnlySpan<char>>();
+        var stringCache = new HashSet<string>().GetAlternateLookup<ReadOnlySpan<char>>();
+        StringBuilder stringBuilder = null;
 
         Token token;
         uint column = 0;
@@ -130,13 +135,11 @@ public static class Lexer
                 // Handle literals
                 case '"':
                 {
-                    var literalEscapeToken = false;
                     var error = false;
                     var literalClosed = false;
                     token = new Token
                     {
                         Type = TokenType.Literal,
-                        Value = "",
                         Line = line,
                         Column = column
                     };
@@ -169,56 +172,87 @@ public static class Lexer
                     }
                     else
                     {
+                        var startIndex = i + 1;
+                        var chunkStart = startIndex;
+                        var hasEscapes = false;
 
                         while (i < fileText.Length - 1)
                         {
                             character = fileText[++i];
                             column++;
 
-                            if (character == '\\' && !literalEscapeToken)
+                            if (character == '"')
                             {
-                                literalEscapeToken = true;
-                            }
-                            else if (character == '\n')
-                            {
-                                line++;
-                                column = 0;
-                                if (literalEscapeToken)
+                                if (!hasEscapes)
                                 {
-                                    error = true;
-                                    literalEscapeToken = false;
-                                }
-                            }
-                            else if (literalEscapeToken)
-                            {
-                                if (IsEscapableCharacter(character, out var escapedCharacter))
-                                {
-                                    token.Value += escapedCharacter;
+                                    token.Value = i == startIndex ? string.Empty : fileText.Slice(startIndex, i - startIndex).ToString();
                                 }
                                 else
                                 {
-                                    error = true;
-                                    token.Value += character;
-                                }
-                                literalEscapeToken = false;
-                            }
-                            else
-                            {
-                                if (character == '"')
-                                {
-                                    if (error)
+                                    if (i > chunkStart)
                                     {
-                                        ErrorReporter.Report($"Unexpected token '{token.Value}'", fileIndex, token);
+                                        stringBuilder.Append(fileText.Slice(chunkStart, i - chunkStart));
                                     }
+                                    token.Value = stringBuilder.ToString();
+                                }
 
-                                    tokens.Add(token);
-                                    literalClosed = true;
-                                    break;
-                                }
-                                else
+                                if (error)
                                 {
-                                    token.Value += character;
+                                    ErrorReporter.Report($"Unexpected token '{token.Value}'", fileIndex, token);
                                 }
+
+                                tokens.Add(token);
+                                literalClosed = true;
+                                break;
+                            }
+                            else if (character is '\\' or '\n')
+                            {
+                                if (!hasEscapes)
+                                {
+                                    hasEscapes = true;
+                                    if (stringBuilder == null)
+                                    {
+                                        stringBuilder = new StringBuilder();
+                                    }
+                                    else
+                                    {
+                                        stringBuilder.Clear();
+                                    }
+                                }
+
+                                if (i > chunkStart)
+                                {
+                                    stringBuilder.Append(fileText.Slice(chunkStart, i - chunkStart));
+                                }
+
+                                if (character == '\n')
+                                {
+                                    line++;
+                                    column = 0;
+                                }
+                                else if (i < fileText.Length - 1)
+                                {
+                                    character = fileText[++i];
+                                    column++;
+
+                                    if (character == '\n')
+                                    {
+                                        line++;
+                                        column = 0;
+                                        error = true;
+                                    }
+                                    else if (IsEscapableCharacter(character, out var escapedCharacter))
+                                    {
+                                        stringBuilder.Append(escapedCharacter);
+                                    }
+                                    else
+                                    {
+                                        error = true;
+                                        stringBuilder.Append(character);
+                                    }
+                                }
+
+                                chunkStart = i + 1;
                             }
                         }
                     }
@@ -255,10 +289,14 @@ public static class Lexer
                     else
                     {
                         column++;
+                        if (!_characterStrings.TryGetValue(character, out var characterString))
+                        {
+                            characterString = _characterStrings[character] = character.ToString();
+                        }
                         token = new Token
                         {
                             Type = TokenType.Character,
-                            Value = character.ToString(),
+                            Value = characterString,
                             Line = line,
                             Column = column
                         };
@@ -698,19 +736,19 @@ public static class Lexer
 
                     var value = fileText.Slice(startIndex, i - startIndex + offset);
 
-                    if (_reservedTokens.TryGetValue(value, out var type))
+                    if (_reservedTokens.TryGetValue(value, out var reservedToken))
                     {
-                        token.Type = type;
+                        token.Type = reservedToken.type;
+                        token.Value = reservedToken.keyword;
                     }
-
-                    if (stringCache.TryGetValue(value, out var cachedString))
+                    else if (stringCache.TryGetValue(value, out var cachedString))
                     {
                         token.Value = cachedString;
                     }
                     else
                     {
                         token.Value = value.ToString();
-                        stringCache[value] = token.Value;
+                        stringCache.Set.Add(token.Value);
                     }
 
                     tokens.Add(token);
