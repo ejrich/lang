@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Generic;
@@ -38,6 +39,12 @@ public static class Lexer
 
     private static readonly ConcurrentDictionary<char, string> _characterStrings = new();
 
+    private static readonly SearchValues<char> _whitespaceChars = SearchValues.Create(" \t\r");
+    private static readonly SearchValues<char> _blockCommentChars = SearchValues.Create("*\n");
+    private static readonly SearchValues<char> _multiLineStringChars = SearchValues.Create("\"\n");
+    private static readonly SearchValues<char> _stringChars = SearchValues.Create("\"\\\n");
+    private static readonly SearchValues<char> _identifierTerminators = SearchValues.Create(" \t\r\n()[]{}!&|^+-*/\\%=:;\"'<>,.#");
+
     public static List<Token> LoadFileTokens(string filePath, int fileIndex)
     {
         var fileText = File.ReadAllText(filePath);
@@ -54,68 +61,74 @@ public static class Lexer
         StringBuilder stringBuilder = null;
 
         Token token;
-        uint column = 0;
+        var lineStart = 0;
 
         for (var i = 0; i < fileText.Length; i++)
         {
             var character = fileText[i];
-            column++;
 
             switch (character)
             {
                 case '\n':
                     line++;
-                    column = 0;
+                    lineStart = i + 1;
                     break;
                 case ' ':
                 case '\r':
                 case '\t':
+                {
+                    if (i + 1 < fileText.Length && fileText[i + 1] is ' ' or '\t' or '\r')
+                    {
+                        var nonWhitespace = fileText.Slice(i + 2).IndexOfAnyExcept(_whitespaceChars);
+                        i = nonWhitespace >= 0 ? i + 1 + nonWhitespace : fileText.Length - 1;
+                    }
                     break;
+                }
                 // Handle possible comments
                 case '/':
                 {
                     character = fileText[i+1];
                     if (character == '/')
                     {
-                        i++;
-                        line++;
-                        column = 0;
-                        while (fileText[++i] != '\n');
+                        var newlineIndex = fileText.Slice(i + 2).IndexOf('\n');
+                        if (newlineIndex >= 0)
+                        {
+                            i += 2 + newlineIndex;
+                            line++;
+                            lineStart = i + 1;
+                        }
+                        else
+                        {
+                            i = fileText.Length;
+                        }
                     }
                     else if (character == '*')
                     {
                         i += 2;
-                        column += 2;
                         while (i < fileText.Length)
                         {
-                            character = fileText[i++];
-                            if (character == '*')
+                            var next = fileText.Slice(i).IndexOfAny(_blockCommentChars);
+                            if (next < 0)
                             {
-                                character = fileText[i];
-                                if (character == '/')
-                                {
-                                    column++;
-                                    break;
-                                }
-                                else if (character == '\n')
-                                {
-                                    line++;
-                                    column = 1;
-                                }
-                                else
-                                {
-                                    column++;
-                                }
-                                i++;
+                                i = fileText.Length;
+                                break;
                             }
-                            else if (character == '\n')
+
+                            i += next;
+                            if (fileText[i] == '\n')
                             {
                                 line++;
-                                column = 1;
+                                lineStart = i + 1;
+                                i++;
                             }
                             else
                             {
-                                column++;
+                                if (i + 1 < fileText.Length && fileText[i + 1] == '/')
+                                {
+                                    i++;
+                                    break;
+                                }
+                                i++;
                             }
                         }
                     }
@@ -126,7 +139,7 @@ public static class Lexer
                             Type = TokenType.ForwardSlash,
                             Value = "/",
                             Line = line,
-                            Column = column
+                            Column = (uint)(i - lineStart + 1)
                         };
                         tokens.Add(token);
                     }
@@ -141,32 +154,40 @@ public static class Lexer
                     {
                         Type = TokenType.Literal,
                         Line = line,
-                        Column = column
+                        Column = (uint)(i - lineStart + 1)
                     };
 
                     // Handle multi-line literals
                     if (i + 2 < fileText.Length && fileText[i + 1] == '"' && fileText[i + 2] == '"')
                     {
-                        i += 2;
-                        var startIndex = i + 1;
-                        while (i < fileText.Length - 1)
+                        i += 3;
+                        var startIndex = i;
+                        while (i < fileText.Length)
                         {
-                            character = fileText[++i];
-                            column++;
-
-                            if (character == '\n')
+                            var next = fileText.Slice(i).IndexOfAny(_multiLineStringChars);
+                            if (next < 0)
                             {
-                                line++;
-                                column = 0;
+                                break;
                             }
 
-                            if (character == '"' && i + 2 < fileText.Length && fileText[i + 1] == '"' && fileText[i + 2] == '"')
+                            i += next;
+                            if (fileText[i] == '\n')
+                            {
+                                line++;
+                                lineStart = i + 1;
+                                i++;
+                            }
+                            else if (i + 2 < fileText.Length && fileText[i + 1] == '"' && fileText[i + 2] == '"')
                             {
                                 token.Value = fileText.Slice(startIndex, i - startIndex).ToString();
                                 i += 2;
                                 tokens.Add(token);
                                 literalClosed = true;
                                 break;
+                            }
+                            else
+                            {
+                                i++;
                             }
                         }
                     }
@@ -175,23 +196,30 @@ public static class Lexer
                         var startIndex = i + 1;
                         var chunkStart = startIndex;
                         var hasEscapes = false;
+                        var pos = startIndex;
 
-                        while (i < fileText.Length - 1)
+                        while (pos < fileText.Length)
                         {
-                            character = fileText[++i];
-                            column++;
+                            var next = fileText.Slice(pos).IndexOfAny(_stringChars);
+                            if (next < 0)
+                            {
+                                break;
+                            }
+
+                            pos += next;
+                            character = fileText[pos];
 
                             if (character == '"')
                             {
                                 if (!hasEscapes)
                                 {
-                                    token.Value = i == startIndex ? string.Empty : fileText.Slice(startIndex, i - startIndex).ToString();
+                                    token.Value = pos == startIndex ? string.Empty : fileText.Slice(startIndex, pos - startIndex).ToString();
                                 }
                                 else
                                 {
-                                    if (i > chunkStart)
+                                    if (pos > chunkStart)
                                     {
-                                        stringBuilder.Append(fileText.Slice(chunkStart, i - chunkStart));
+                                        stringBuilder.Append(fileText.Slice(chunkStart, pos - chunkStart));
                                     }
                                     token.Value = stringBuilder.ToString();
                                 }
@@ -201,11 +229,12 @@ public static class Lexer
                                     ErrorReporter.Report($"Unexpected token '{token.Value}'", fileIndex, token);
                                 }
 
+                                i = pos;
                                 tokens.Add(token);
                                 literalClosed = true;
                                 break;
                             }
-                            else if (character is '\\' or '\n')
+                            else
                             {
                                 if (!hasEscapes)
                                 {
@@ -220,44 +249,50 @@ public static class Lexer
                                     }
                                 }
 
-                                if (i > chunkStart)
+                                if (pos > chunkStart)
                                 {
-                                    stringBuilder.Append(fileText.Slice(chunkStart, i - chunkStart));
+                                    stringBuilder.Append(fileText.Slice(chunkStart, pos - chunkStart));
                                 }
 
                                 if (character == '\n')
                                 {
                                     line++;
-                                    column = 0;
+                                    lineStart = pos + 1;
+                                    pos++;
                                 }
-                                else if (i < fileText.Length - 1)
+                                else
                                 {
-                                    character = fileText[++i];
-                                    column++;
+                                    pos++;
+                                    if (pos < fileText.Length)
+                                    {
+                                        character = fileText[pos];
+                                        pos++;
 
-                                    if (character == '\n')
-                                    {
-                                        line++;
-                                        column = 0;
-                                        error = true;
-                                    }
-                                    else if (IsEscapableCharacter(character, out var escapedCharacter))
-                                    {
-                                        stringBuilder.Append(escapedCharacter);
-                                    }
-                                    else
-                                    {
-                                        error = true;
-                                        stringBuilder.Append(character);
+                                        if (character == '\n')
+                                        {
+                                            line++;
+                                            lineStart = pos;
+                                            error = true;
+                                        }
+                                        else if (IsEscapableCharacter(character, out var escapedCharacter))
+                                        {
+                                            stringBuilder.Append(escapedCharacter);
+                                        }
+                                        else
+                                        {
+                                            error = true;
+                                            stringBuilder.Append(character);
+                                        }
                                     }
                                 }
 
-                                chunkStart = i + 1;
+                                chunkStart = pos;
                             }
                         }
                     }
                     if (!literalClosed)
                     {
+                        i = fileText.Length - 1;
                         ErrorReporter.Report($"String literal not closed by '\"'", fileIndex, token);
                     }
                     break;
@@ -265,6 +300,7 @@ public static class Lexer
                 // Handle characters
                 case '\'':
                 {
+                    var startColumn = (uint)(i - lineStart + 1);
                     character = fileText[++i];
                     if (character == '\\')
                     {
@@ -276,19 +312,17 @@ public static class Lexer
                                 Type = TokenType.Character,
                                 Value = escapedCharacter,
                                 Line = line,
-                                Column = column
+                                Column = startColumn
                             };
                             tokens.Add(token);
                         }
                         else
                         {
-                            ErrorReporter.Report($"Unknown escaped character '\\{character}'", fileIndex, line, column);
+                            ErrorReporter.Report($"Unknown escaped character '\\{character}'", fileIndex, line, startColumn);
                         }
-                        column += 2;
                     }
                     else
                     {
-                        column++;
                         if (!_characterStrings.TryGetValue(character, out var characterString))
                         {
                             characterString = _characterStrings[character] = character.ToString();
@@ -298,7 +332,7 @@ public static class Lexer
                             Type = TokenType.Character,
                             Value = characterString,
                             Line = line,
-                            Column = column
+                            Column = (uint)(i - lineStart + 1)
                         };
                         tokens.Add(token);
                     }
@@ -307,18 +341,17 @@ public static class Lexer
                     if (character == '\'')
                     {
                         i++;
-                        column++;
                     }
                     else
                     {
-                        ErrorReporter.Report("Expected a single digit character", fileIndex, line, column);
+                        ErrorReporter.Report("Expected a single digit character", fileIndex, line, (uint)(i - lineStart + 1));
                     }
                     break;
                 }
                 // Handle ranges and varargs
                 case '.':
                 {
-                    token = new Token {Line = line, Column = column};
+                    token = new Token {Line = line, Column = (uint)(i - lineStart + 1)};
 
                     if (fileText[i+1] == '.')
                     {
@@ -327,14 +360,12 @@ public static class Lexer
                             token.Type = TokenType.VarArgs;
                             token.Value = "...";
                             i += 2;
-                            column += 2;
                         }
                         else
                         {
                             token.Type = TokenType.Range;
                             token.Value = "..";
                             i++;
-                            column++;
                         }
                     }
                     else
@@ -348,14 +379,13 @@ public static class Lexer
                 }
                 case '!':
                 {
-                    token = new Token {Line = line, Column = column};
+                    token = new Token {Line = line, Column = (uint)(i - lineStart + 1)};
 
                     if (fileText[i+1] == '=')
                     {
                         token.Type = TokenType.NotEqual;
                         token.Value = "!=";
                         i++;
-                        column++;
                     }
                     else
                     {
@@ -368,14 +398,13 @@ public static class Lexer
                 }
                 case '&':
                 {
-                    token = new Token {Line = line, Column = column};
+                    token = new Token {Line = line, Column = (uint)(i - lineStart + 1)};
 
                     if (fileText[i+1] == '&')
                     {
                         token.Type = TokenType.And;
                         token.Value = "&&";
                         i++;
-                        column++;
                     }
                     else
                     {
@@ -388,14 +417,13 @@ public static class Lexer
                 }
                 case '|':
                 {
-                    token = new Token {Line = line, Column = column};
+                    token = new Token {Line = line, Column = (uint)(i - lineStart + 1)};
 
                     if (fileText[i+1] == '|')
                     {
                         token.Type = TokenType.Or;
                         token.Value = "||";
                         i++;
-                        column++;
                     }
                     else
                     {
@@ -408,14 +436,13 @@ public static class Lexer
                 }
                 case '+':
                 {
-                    token = new Token {Line = line, Column = column};
+                    token = new Token {Line = line, Column = (uint)(i - lineStart + 1)};
 
                     if (fileText[i+1] == '+')
                     {
                         token.Type = TokenType.Increment;
                         token.Value = "++";
                         i++;
-                        column++;
                     }
                     else
                     {
@@ -428,7 +455,7 @@ public static class Lexer
                 }
                 case '-':
                 {
-                    token = new Token {Line = line, Column = column};
+                    token = new Token {Line = line, Column = (uint)(i - lineStart + 1)};
 
                     character = fileText[i+1];
                     if (character == '-')
@@ -436,9 +463,8 @@ public static class Lexer
                         token.Type = TokenType.Decrement;
                         token.Value = "--";
                         i++;
-                        column++;
                     }
-                    else if (char.IsDigit(character))
+                    else if (char.IsAsciiDigit(character))
                     {
                         token.Type = TokenType.Number;
                         var startIndex = i++;
@@ -448,7 +474,7 @@ public static class Lexer
                         {
                             character = fileText[i+1];
 
-                            if (!char.IsDigit(character))
+                            if (!char.IsAsciiDigit(character))
                             {
                                 if (character == '.')
                                 {
@@ -467,13 +493,12 @@ public static class Lexer
                                     {
                                         i++;
                                         line++;
-                                        column = 0;
+                                        lineStart = i + 1;
                                         offset = 0;
                                     }
                                     else if (character == ' ' || character == '\r' || character == '\t')
                                     {
                                         i++;
-                                        column++;
                                         offset = 0;
                                     }
                                     break;
@@ -481,7 +506,6 @@ public static class Lexer
                             }
 
                             i++;
-                            column++;
                         }
 
                         token.Value = fileText.Slice(startIndex, i - startIndex + offset).ToString();
@@ -497,14 +521,13 @@ public static class Lexer
                 }
                 case '=':
                 {
-                    token = new Token {Line = line, Column = column};
+                    token = new Token {Line = line, Column = (uint)(i - lineStart + 1)};
 
                     if (fileText[i+1] == '=')
                     {
                         token.Type = TokenType.Equality;
                         token.Value = "==";
                         i++;
-                        column++;
                     }
                     else
                     {
@@ -517,7 +540,7 @@ public static class Lexer
                 }
                 case '<':
                 {
-                    token = new Token {Line = line, Column = column};
+                    token = new Token {Line = line, Column = (uint)(i - lineStart + 1)};
 
                     character = fileText[i+1];
                     if (character == '=')
@@ -525,7 +548,6 @@ public static class Lexer
                         token.Type = TokenType.LessThanEqual;
                         token.Value = "<=";
                         i++;
-                        column++;
                     }
                     else if (character == '<')
                     {
@@ -534,14 +556,12 @@ public static class Lexer
                             token.Type = TokenType.RotateLeft;
                             token.Value = "<<<";
                             i += 2;
-                            column += 2;
                         }
                         else
                         {
                             token.Type = TokenType.ShiftLeft;
                             token.Value = "<<";
                             i++;
-                            column++;
                         }
                     }
                     else
@@ -555,7 +575,7 @@ public static class Lexer
                 }
                 case '>':
                 {
-                    token = new Token {Line = line, Column = column};
+                    token = new Token {Line = line, Column = (uint)(i - lineStart + 1)};
 
                     character = fileText[i+1];
                     if (character == '=')
@@ -563,7 +583,6 @@ public static class Lexer
                         token.Type = TokenType.GreaterThanEqual;
                         token.Value = ">=";
                         i++;
-                        column++;
                     }
                     else if (character == '>')
                     {
@@ -572,14 +591,12 @@ public static class Lexer
                             token.Type = TokenType.RotateRight;
                             token.Value = ">>>";
                             i += 2;
-                            column += 2;
                         }
                         else
                         {
                             token.Type = TokenType.ShiftRight;
                             token.Value = ">>";
                             i++;
-                            column++;
                         }
                     }
                     else
@@ -626,7 +643,7 @@ public static class Lexer
                             _   => null
                         },
                         Line = line,
-                        Column = column
+                        Column = (uint)(i - lineStart + 1)
                     };
                     tokens.Add(token);
                     break;
@@ -640,14 +657,14 @@ public static class Lexer
                     {
                         Type = TokenType.Number,
                         Line = line,
-                        Column = column
+                        Column = (uint)(i - lineStart + 1)
                     };
 
                     while (i < fileText.Length - 1)
                     {
                         var nextCharacter = fileText[i+1];
 
-                        if (!char.IsDigit(nextCharacter))
+                        if (!char.IsAsciiDigit(nextCharacter))
                         {
                             if (nextCharacter == '.')
                             {
@@ -675,25 +692,23 @@ public static class Lexer
                             {
                                 i++;
                                 line++;
-                                column = 0;
+                                lineStart = i + 1;
                                 offset = 0;
                                 break;
                             }
                             else if (nextCharacter == ' ' || nextCharacter == '\r' || nextCharacter == '\t')
                             {
                                 i++;
-                                column++;
                                 offset = 0;
                                 break;
                             }
-                            else if (!token.Flags.HasFlag(TokenFlags.HexNumber) || !IsHexLetter(nextCharacter))
+                            else if (!token.Flags.HasFlag(TokenFlags.HexNumber) || !char.IsAsciiHexDigit(nextCharacter))
                             {
                                 break;
                             }
                         }
 
                         i++;
-                        column++;
                     }
 
                     token.Value = fileText.Slice(startIndex, i - startIndex + offset).ToString();
@@ -704,37 +719,35 @@ public static class Lexer
                 default:
                 {
                     var startIndex = i;
-                    var offset = 1;
-                    token = new Token {Line = line, Column = column};
+                    token = new Token {Line = line, Column = (uint)(i - lineStart + 1)};
 
-                    while (i < fileText.Length - 1)
+                    var end = fileText.Slice(i + 1).IndexOfAny(_identifierTerminators);
+                    ReadOnlySpan<char> value;
+                    if (end < 0)
                     {
-                        character = fileText[i+1];
-                        if (character == '\n')
-                        {
-                            i++;
-                            line++;
-                            column = 0;
-                            offset = 0;
-                            break;
-                        }
-                        else if (character == ' ' || character == '\r' || character == '\t')
-                        {
-                            i++;
-                            column++;
-                            offset = 0;
-                            break;
-                        }
-                        else if (IsNotIdentifierCharacter(character))
-                        {
-                            break;
-                        }
-
-                        i++;
-                        column++;
+                        value = fileText.Slice(startIndex);
+                        i = fileText.Length - 1;
                     }
-
-                    var value = fileText.Slice(startIndex, i - startIndex + offset);
+                    else
+                    {
+                        value = fileText.Slice(startIndex, end + 1);
+                        var termIndex = startIndex + end + 1;
+                        var termChar = fileText[termIndex];
+                        if (termChar == '\n')
+                        {
+                            i = termIndex;
+                            line++;
+                            lineStart = i + 1;
+                        }
+                        else if (termChar == ' ' || termChar == '\r' || termChar == '\t')
+                        {
+                            i = termIndex;
+                        }
+                        else
+                        {
+                            i = startIndex + end;
+                        }
+                    }
 
                     if (_reservedTokens.TryGetValue(value, out var reservedToken))
                     {
@@ -777,45 +790,6 @@ public static class Lexer
         };
 
         return value != null;
-    }
-
-    private static bool IsHexLetter(char character)
-    {
-        return (character >= 'A' && character <= 'F') || (character >= 'a' && character <= 'f');
-    }
-
-    private static bool IsNotIdentifierCharacter(char character)
-    {
-        return character switch
-        {
-            '(' => true,
-            ')' => true,
-            '[' => true,
-            ']' => true,
-            '{' => true,
-            '}' => true,
-            '!' => true,
-            '&' => true,
-            '|' => true,
-            '^' => true,
-            '+' => true,
-            '-' => true,
-            '*' => true,
-            '/' => true,
-            '\\' => true,
-            '%' => true,
-            '=' => true,
-            ':' => true,
-            ';' => true,
-            '"' => true,
-            '\'' => true,
-            '<' => true,
-            '>' => true,
-            ',' => true,
-            '.' => true,
-            '#' => true,
-            _ => false
-        };
     }
 }
 
