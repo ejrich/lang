@@ -2158,11 +2158,12 @@ public static unsafe class LLVMBackend
                 }
                 return LLVMValueRef.CreateConstNamedStruct(_types[value.Type.TypeIndex], fieldValues);
             case InstructionValueType.ConstantArray:
+                var length = value.ArrayLength;
                 var values = new LLVMValueRef[(int)value.ArrayLength];
                 if (value.Values == null)
                 {
                     var defaultValue = GetDefaultValue(value.Type);
-                    for (var i = 0; i < value.ArrayLength; i++)
+                    for (var i = 0; i < length; i++)
                     {
                         values[i] = defaultValue;
                     }
@@ -2175,7 +2176,7 @@ public static unsafe class LLVMBackend
                         values[i] = GetConstantValue(value.Values[i]);
                     }
 
-                    if (i < value.ArrayLength)
+                    if (i < length)
                     {
                         var defaultValue = GetDefaultValue(value.Type);
                         for (; i < value.ArrayLength; i++)
