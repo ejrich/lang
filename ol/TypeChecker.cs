@@ -4,12 +4,19 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace ol;
 
 public static class TypeChecker
 {
+    [InlineArray(8)]
+    private struct InlineTypeBuffer
+    {
+        private IType _element0;
+    }
+
     public static GlobalScope GlobalScope;
     public static List<PrivateScope> PrivateScopes;
     public static StructAst BaseArrayType;
@@ -20,6 +27,10 @@ public static class TypeChecker
 
     private static Queue<IAst> _astCompleteQueue = new();
     private static Queue<IType> _sizeResolveQueue = new();
+    private static Dictionary<EnumAst, IType[]> _enumTypeArrays;
+
+    private static FunctionAst _typeOfFunction;
+    private static FunctionAst _sizeOfFunction;
 
     private static int _generatedCodeFileIndex;
     private static uint _generatedCodeLineCount;
@@ -33,6 +44,9 @@ public static class TypeChecker
         _operatorOverloads = new();
         _polymorphicOperatorOverloads = new();
         _libraries = new();
+        _enumTypeArrays = new();
+        _typeOfFunction = null;
+        _sizeOfFunction = null;
 
         // Add primitive types to global identifiers
         TypeTable.VoidType = AddPrimitive("void", TypeKind.Void, 1);
@@ -69,6 +83,15 @@ public static class TypeChecker
         TypeTable.TypeInfoPointerType = GlobalScope.Types["TypeInfo*"];
         TypeTable.VoidPointerType = GlobalScope.Types["void*"];
 
+        if (GlobalScope.Functions.TryGetValue("type_of", out var typeOfFunctions) && typeOfFunctions.Count > 0)
+        {
+            _typeOfFunction = typeOfFunctions[0];
+        }
+        if (GlobalScope.Functions.TryGetValue("size_of", out var sizeOfFunctions) && sizeOfFunctions.Count > 0)
+        {
+            _sizeOfFunction = sizeOfFunctions[0];
+        }
+
         // 1. Verify and run top-level directives
         ClearDirectiveQueue();
 
@@ -83,7 +106,7 @@ public static class TypeChecker
             VerifyScope(scopeAst, runDirectiveFunction);
 
             ClearAstQueue();
-            if (!ErrorReporter.Errors.Any())
+            if (ErrorReporter.Errors.Count == 0)
             {
                 var function = ProgramIRBuilder.CreateRunnableFunction(scopeAst, runDirectiveFunction);
 
@@ -116,9 +139,12 @@ public static class TypeChecker
             ErrorReporter.Report("'main' function of the program is not defined");
         }
 
-        foreach (var (name, _) in BuildSettings.InputVariables.Where(v => !v.Value.Used))
+        foreach (var (name, inputVariable) in BuildSettings.InputVariables)
         {
-            ErrorReporter.Report($"Input variable '{name}' was not found as a global constant");
+            if (!inputVariable.Used)
+            {
+                ErrorReporter.Report($"Input variable '{name}' was not found as a global constant");
+            }
         }
 
         Messages.Submit(MessageType.ReadyForCodeGeneration);
@@ -136,14 +162,14 @@ public static class TypeChecker
                 {
                     case DirectiveType.If:
                         var conditional = directive.Value as ConditionalAst;
-                        if (VerifyCondition(conditional.Condition, null, GetFileScope(conditional), true))
+                        var ifScope = GetFileScope(conditional);
+                        if (VerifyCondition(conditional.Condition, null, ifScope, true))
                         {
-                            var scope = GetFileScope(conditional);
-                            var condition = ProgramIRBuilder.CreateRunnableCondition(conditional.Condition, scope);
+                            var condition = ProgramIRBuilder.CreateRunnableCondition(conditional.Condition, ifScope);
 
                             if (ProgramRunner.ExecuteCondition(condition, conditional.Condition))
                             {
-                                if (conditional.IfBlock.Children.Any())
+                                if (conditional.IfBlock.Children.Count > 0)
                                 {
                                     foreach (var ast in conditional.IfBlock.Children)
                                     {
@@ -151,7 +177,7 @@ public static class TypeChecker
                                     }
                                 }
                             }
-                            else if (conditional.ElseBlock != null && conditional.ElseBlock.Children.Any())
+                            else if (conditional.ElseBlock != null && conditional.ElseBlock.Children.Count > 0)
                             {
                                 foreach (var ast in conditional.ElseBlock.Children)
                                 {
@@ -298,7 +324,7 @@ public static class TypeChecker
                 AddUnion(union);
                 break;
             case InterfaceAst interfaceAst:
-                if (interfaceAst.Generics.Any())
+                if (interfaceAst.Generics.Count > 0)
                 {
                     TypeChecker.AddPolymorphicInterface(interfaceAst);
                     return;
@@ -517,7 +543,7 @@ public static class TypeChecker
 
     public static void AddFunction(FunctionAst function)
     {
-        if (function.Generics.Any())
+        if (function.Generics.Count > 0)
         {
             // if (!function.Flags.HasFlag(FunctionFlags.ReturnTypeHasGenerics) && function.Arguments.All(arg => !arg.HasGenerics))
             // {
@@ -594,31 +620,31 @@ public static class TypeChecker
 
     public static void AddOverload(OperatorOverloadAst overload)
     {
-        if (overload.Generics.Any())
+        if (overload.Generics.Count > 0)
         {
-            if (!_polymorphicOperatorOverloads.TryGetValue(overload.Type.Name, out var overloads))
+            var overloads = _polymorphicOperatorOverloads.GetOrAdd(overload.Type.Name, _ => new Dictionary<Operator, OperatorOverloadAst>());
+            lock (overloads)
             {
-                _polymorphicOperatorOverloads[overload.Type.Name] = overloads = new Dictionary<Operator, OperatorOverloadAst>();
+                if (!overloads.TryAdd(overload.Operator, overload))
+                {
+                    ErrorReporter.Report($"Multiple definitions of overload for operator '{PrintOperator(overload.Operator)}' of type '{PrintTypeDefinition(overload.Type)}'", overload);
+                    overloads[overload.Operator] = overload;
+                }
             }
-            if (overloads.ContainsKey(overload.Operator))
-            {
-                ErrorReporter.Report($"Multiple definitions of overload for operator '{PrintOperator(overload.Operator)}' of type '{PrintTypeDefinition(overload.Type)}'", overload);
-            }
-            overloads[overload.Operator] = overload;
         }
         else
         {
             overload.Name = $"operator {PrintOperator(overload.Operator)} {overload.Type.Name}";
             overload.FunctionIndex = ProgramIRBuilder.AddFunction(overload);
-            if (!_operatorOverloads.TryGetValue(overload.Type.Name, out var overloads))
+            var overloads = _operatorOverloads.GetOrAdd(overload.Type.Name, _ => new Dictionary<Operator, OperatorOverloadAst>());
+            lock (overloads)
             {
-                _operatorOverloads[overload.Type.Name] = overloads = new Dictionary<Operator, OperatorOverloadAst>();
+                if (!overloads.TryAdd(overload.Operator, overload))
+                {
+                    ErrorReporter.Report($"Multiple definitions of overload for operator '{PrintOperator(overload.Operator)}' of type '{PrintTypeDefinition(overload.Type)}'", overload);
+                    overloads[overload.Operator] = overload;
+                }
             }
-            if (overloads.ContainsKey(overload.Operator))
-            {
-                ErrorReporter.Report($"Multiple definitions of overload for operator '{PrintOperator(overload.Operator)}' of type '{PrintTypeDefinition(overload.Type)}'", overload);
-            }
-            overloads[overload.Operator] = overload;
 
             Messages.Submit(MessageType.ReadyToBeTypeChecked, overload);
         }
@@ -788,7 +814,6 @@ public static class TypeChecker
         if (structAst.QueuedForSizeResolve || structAst.Verified) return;
 
         // Verify struct fields have valid types
-        var fieldNames = new HashSet<string>();
         structAst.Verifying = true;
         var i = 0;
         var scope = GetFileScope(structAst);
@@ -812,25 +837,22 @@ public static class TypeChecker
             }
             else
             {
-                // Copy fields from the base struct into the new struct
-                if (baseTypeStruct.Verified)
+                // Copy fields from the base struct into the new struct in one shift
+                var baseFieldCount = baseTypeStruct.Fields.Count;
+                if (baseFieldCount > 0)
                 {
-                    foreach (var field in baseTypeStruct.Fields)
-                    {
-                        fieldNames.Add(field.Name);
-                        structAst.Fields.Insert(i++, field);
-                    }
-                }
-                else
-                {
-                    foreach (var field in baseTypeStruct.Fields)
-                    {
-                        fieldNames.Add(field.Name);
-                        structAst.Fields.Insert(i++, field);
+                    structAst.Fields.InsertRange(0, baseTypeStruct.Fields);
+                    i = baseFieldCount;
 
-                        if (field.Type == null)
+                    if (!baseTypeStruct.Verified)
+                    {
+                        for (var j = 0; j < baseFieldCount; j++)
                         {
-                            field.Type = VerifyType(field.TypeDefinition, scope);
+                            var field = baseTypeStruct.Fields[j];
+                            if (field.Type == null)
+                            {
+                                field.Type = VerifyType(field.TypeDefinition, scope);
+                            }
                         }
                     }
                 }
@@ -839,11 +861,37 @@ public static class TypeChecker
             }
         }
 
+        HashSet<string> fieldNames = null;
+        if (structAst.Fields.Count > 8)
+        {
+            fieldNames = new HashSet<string>(structAst.Fields.Count);
+            for (var j = 0; j < i; j++)
+            {
+                fieldNames.Add(structAst.Fields[j].Name);
+            }
+        }
+
         for (; i < structAst.Fields.Count; i++)
         {
             var structField = structAst.Fields[i];
             // Check if the field has been previously defined
-            if (!fieldNames.Add(structField.Name))
+            var duplicateField = false;
+            if (fieldNames != null)
+            {
+                duplicateField = !fieldNames.Add(structField.Name);
+            }
+            else
+            {
+                for (var j = 0; j < i; j++)
+                {
+                    if (structAst.Fields[j].Name == structField.Name)
+                    {
+                        duplicateField = true;
+                        break;
+                    }
+                }
+            }
+            if (duplicateField)
             {
                 ErrorReporter.Report($"Struct '{structAst.Name}' already contains field '{structField.Name}'", structField);
             }
@@ -1030,7 +1078,7 @@ public static class TypeChecker
 
         if (!unableToDetermineSize)
         {
-            if (structAst.QueuedForSizeResolve && !ErrorReporter.Errors.Any())
+            if (structAst.QueuedForSizeResolve && ErrorReporter.Errors.Count == 0)
             {
                 _sizeResolveQueue.Enqueue(structAst);
                 return;
@@ -1039,7 +1087,7 @@ public static class TypeChecker
             DetermineStructSize(structAst);
         }
 
-        if (!ErrorReporter.Errors.Any())
+        if (ErrorReporter.Errors.Count == 0)
         {
             SubmitStruct(structAst);
         }
@@ -1050,31 +1098,24 @@ public static class TypeChecker
     {
         foreach (var field in structAst.Fields)
         {
-            if (field.Type.Alignment > 0)
+            var alignment = field.Type.Alignment;
+            if (alignment > 0)
             {
-                if (field.Type.Alignment > structAst.Alignment)
+                if (alignment > structAst.Alignment)
                 {
-                    structAst.Alignment = field.Type.Alignment;
+                    structAst.Alignment = alignment;
                 }
 
-                var alignmentOffset = structAst.Size % field.Type.Alignment;
-                if (alignmentOffset > 0)
-                {
-                    structAst.Size += field.Type.Alignment - alignmentOffset;
-                }
+                structAst.Size = (structAst.Size + alignment - 1) & ~(alignment - 1);
             }
 
             field.Offset = structAst.Size;
             structAst.Size += field.Type.Size;
         }
 
-        if (structAst.Size > 0)
+        if (structAst.Size > 0 && structAst.Alignment > 0)
         {
-            var alignmentOffset = structAst.Size % structAst.Alignment;
-            if (alignmentOffset > 0)
-            {
-                structAst.Size += structAst.Alignment - alignmentOffset;
-            }
+            structAst.Size = (structAst.Size + structAst.Alignment - 1) & ~(structAst.Alignment - 1);
         }
     }
 
@@ -1111,7 +1152,6 @@ public static class TypeChecker
     {
         if (union.QueuedForSizeResolve || union.Verified) return;
 
-        var fieldNames = new HashSet<string>();
         union.Verifying = true;
         var scope = GetFileScope(union);
         var unableToDetermineSize = false;
@@ -1122,11 +1162,28 @@ public static class TypeChecker
         }
         else
         {
+            var fieldNames = union.Fields.Count > 8 ? new HashSet<string>(union.Fields.Count) : null;
             for (var i = 0; i < union.Fields.Count; i++)
             {
                 var field = union.Fields[i];
                 // Check if the field has been previously defined
-                if (!fieldNames.Add(field.Name))
+                var duplicateField = false;
+                if (fieldNames != null)
+                {
+                    duplicateField = !fieldNames.Add(field.Name);
+                }
+                else
+                {
+                    for (var j = 0; j < i; j++)
+                    {
+                        if (union.Fields[j].Name == field.Name)
+                        {
+                            duplicateField = true;
+                            break;
+                        }
+                    }
+                }
+                if (duplicateField)
                 {
                     ErrorReporter.Report($"Union '{union.Name}' already contains field '{field.Name}'", field);
                 }
@@ -1203,7 +1260,7 @@ public static class TypeChecker
 
         if (!unableToDetermineSize)
         {
-            if (union.QueuedForSizeResolve && !ErrorReporter.Errors.Any())
+            if (union.QueuedForSizeResolve && ErrorReporter.Errors.Count == 0)
             {
                 _sizeResolveQueue.Enqueue(union);
                 return;
@@ -1212,7 +1269,7 @@ public static class TypeChecker
             DetermineUnionSize(union);
         }
 
-        if (!ErrorReporter.Errors.Any())
+        if (ErrorReporter.Errors.Count == 0)
         {
             SubmitUnion(union);
         }
@@ -1233,13 +1290,9 @@ public static class TypeChecker
             }
         }
 
-        if (union.Size > 0)
+        if (union.Size > 0 && union.Alignment > 0)
         {
-            var alignmentOffset = union.Size % union.Alignment;
-            if (alignmentOffset > 0)
-            {
-                union.Size += union.Alignment - alignmentOffset;
-            }
+            union.Size = (union.Size + union.Alignment - 1) & ~(union.Alignment - 1);
         }
     }
 
@@ -1304,12 +1357,30 @@ public static class TypeChecker
         }
 
         // 2. Verify the argument types
-        var argumentNames = new HashSet<string>();
-        foreach (var argument in function.Arguments)
+        var argCount = function.Arguments.Count;
+        var argumentNames = argCount > 8 ? new HashSet<string>(argCount) : null;
+        for (var i = 0; i < argCount; i++)
         {
+            var argument = function.Arguments[i];
             argument.Verified = true;
             // 3a. Check if the argument has been previously defined
-            if (!argumentNames.Add(argument.Name))
+            var duplicateArg = false;
+            if (argumentNames != null)
+            {
+                duplicateArg = !argumentNames.Add(argument.Name);
+            }
+            else if (i > 0)
+            {
+                for (var j = 0; j < i; j++)
+                {
+                    if (function.Arguments[j].Name == argument.Name)
+                    {
+                        duplicateArg = true;
+                        break;
+                    }
+                }
+            }
+            if (duplicateArg)
             {
                 ErrorReporter.Report($"Function '{function.Name}' already contains argument '{argument.Name}'", argument);
             }
@@ -1453,7 +1524,7 @@ public static class TypeChecker
                 ErrorReporter.Report("The main function should have 0 arguments", function);
             }
 
-            if (function.Generics.Any())
+            if (function.Generics.Count > 0)
             {
                 ErrorReporter.Report("The main function cannot have generics", function);
             }
@@ -1465,7 +1536,7 @@ public static class TypeChecker
         }
 
         // 4. Create the type info and verify the function if possible
-        if (!function.Generics.Any())
+        if (function.Generics.Count == 0)
         {
             TypeTable.Add(function);
             TypeTable.CreateTypeInfo(function);
@@ -1568,7 +1639,8 @@ public static class TypeChecker
         for (var function = 0; function < functions.Count; function++)
         {
             var existingFunction = functions[function];
-            if (currentFunction.Arguments.Count == existingFunction.Arguments.Count)
+            if (currentFunction.Arguments.Count == existingFunction.Arguments.Count &&
+                (!checkGenerics || currentFunction.Generics.Count == existingFunction.Generics.Count))
             {
                 var match = true;
                 for (var i = 0; i < currentFunction.Arguments.Count; i++)
@@ -1579,7 +1651,7 @@ public static class TypeChecker
                         break;
                     }
                 }
-                if (match && (!checkGenerics || currentFunction.Generics.Count == existingFunction.Generics.Count))
+                if (match)
                 {
                     return true;
                 }
@@ -1595,7 +1667,7 @@ public static class TypeChecker
         var scope = GetFileScope(overload);
 
         // 1. Verify the operator type exists and is a struct
-        if (overload.Generics.Any())
+        if (overload.Generics.Count > 0)
         {
             if (GetPolymorphicStruct(overload.Type.Name, overload.FileIndex, out var structDef))
             {
@@ -1636,15 +1708,18 @@ public static class TypeChecker
         {
             ErrorReporter.Report($"Overload of operator '{PrintOperator(overload.Operator)}' of type '{PrintTypeDefinition(overload.Type)}' should contain exactly 2 arguments to represent the l-value and r-value of the expression", overload);
         }
-        var argumentNames = new HashSet<string>();
         for (var i = 0; i < overload.Arguments.Count; i++)
         {
             var argument = overload.Arguments[i];
             argument.Verified = true;
             // 2a. Check if the argument has been previously defined
-            if (!argumentNames.Add(argument.Name))
+            for (var j = 0; j < i; j++)
             {
-                ErrorReporter.Report($"Overload of operator '{PrintOperator(overload.Operator)}' for type '{PrintTypeDefinition(overload.Type)}' already contains argument '{argument.Name}'", argument);
+                if (overload.Arguments[j].Name == argument.Name)
+                {
+                    ErrorReporter.Report($"Overload of operator '{PrintOperator(overload.Operator)}' for type '{PrintTypeDefinition(overload.Type)}' already contains argument '{argument.Name}'", argument);
+                    break;
+                }
             }
 
             // 2b. Check the argument is the same type as the overload type
@@ -1666,7 +1741,7 @@ public static class TypeChecker
         }
         overload.ReturnType = VerifyType(overload.ReturnTypeDefinition, scope);
 
-        return !overload.Generics.Any();
+        return overload.Generics.Count == 0;
     }
 
     private static void VerifyInterface(InterfaceAst interfaceAst)
@@ -1697,11 +1772,29 @@ public static class TypeChecker
         }
 
         // 2. Verify the argument types
-        var argumentNames = new HashSet<string>();
-        foreach (var argument in interfaceAst.Arguments)
+        var argCount = interfaceAst.Arguments.Count;
+        var argumentNames = argCount > 8 ? new HashSet<string>(argCount) : null;
+        for (var i = 0; i < argCount; i++)
         {
+            var argument = interfaceAst.Arguments[i];
             // 3a. Check if the argument has been previously defined
-            if (!argumentNames.Add(argument.Name))
+            var duplicateArg = false;
+            if (argumentNames != null)
+            {
+                duplicateArg = !argumentNames.Add(argument.Name);
+            }
+            else if (i > 0)
+            {
+                for (var j = 0; j < i; j++)
+                {
+                    if (interfaceAst.Arguments[j].Name == argument.Name)
+                    {
+                        duplicateArg = true;
+                        break;
+                    }
+                }
+            }
+            if (duplicateArg)
             {
                 ErrorReporter.Report($"Interface '{interfaceAst.Name}' already contains argument '{argument.Name}'", argument);
             }
@@ -1725,7 +1818,7 @@ public static class TypeChecker
         interfaceAst.ArgumentCount = interfaceAst.Arguments.Count;
 
         // 3. Load the interface into the type table
-        if (!ErrorReporter.Errors.Any())
+        if (ErrorReporter.Errors.Count == 0)
         {
             TypeTable.CreateTypeInfo(interfaceAst);
             Messages.Submit(MessageType.TypeCheckSuccessful, interfaceAst);
@@ -1740,14 +1833,41 @@ public static class TypeChecker
 
     private static bool GetScopeIdentifier(IScope scope, string name, out IAst ast, out bool global)
     {
-        do {
-            if (scope.Identifiers.TryGetValue(name, out ast))
+        while (scope is ScopeAst localScope)
+        {
+            if (((Dictionary<string, IAst>)localScope.Identifiers).TryGetValue(name, out ast))
             {
-                global = scope is not ScopeAst;
+                global = false;
                 return true;
             }
-            scope = scope.Parent;
-        } while (scope != null);
+            scope = localScope.Parent;
+        }
+
+        if (scope is PrivateScope privateScope)
+        {
+            if (((Dictionary<string, IAst>)privateScope.Identifiers).TryGetValue(name, out ast))
+            {
+                global = true;
+                return true;
+            }
+            scope = privateScope.Parent;
+        }
+
+        if (scope is GlobalScope globalScope)
+        {
+            if (((ConcurrentDictionary<string, IAst>)globalScope.Identifiers).TryGetValue(name, out ast))
+            {
+                global = true;
+                return true;
+            }
+        }
+        else if (scope != null && scope.Identifiers.TryGetValue(name, out ast))
+        {
+            global = true;
+            return true;
+        }
+
+        ast = null;
         global = false;
         return false;
     }
@@ -1761,7 +1881,7 @@ public static class TypeChecker
                 return;
             }
         }
-        else if (function.Generics.Any())
+        else if (function.Generics.Count > 0)
         {
             return;
         }
@@ -1790,7 +1910,7 @@ public static class TypeChecker
         VerifyScope(function.Body, function);
 
         // 3. Verify the main function doesn't call the compiler
-        if (function.Name == "main" && function.Flags.HasFlag(FunctionFlags.CallsCompiler))
+        if ((function.Flags & FunctionFlags.CallsCompiler) != 0 && function.Name == "main")
         {
             ErrorReporter.Report("The main function cannot call the compiler", function);
         }
@@ -1808,7 +1928,7 @@ public static class TypeChecker
             }
         }
 
-        if (queueBuild && !ErrorReporter.Errors.Any() && !function.Flags.HasFlag(FunctionFlags.Inline))
+        if (queueBuild && ErrorReporter.Errors.Count == 0 && !function.Flags.HasFlag(FunctionFlags.Inline))
         {
             Messages.Submit(MessageType.TypeCheckSuccessful, function);
             ProgramIRBuilder.QueueBuildFunction(function);
@@ -1851,7 +1971,7 @@ public static class TypeChecker
             ErrorReporter.Report($"Overload for operator '{PrintOperator(overload.Operator)}' of type '{PrintTypeDefinition(overload.Type)}' does not return type '{PrintTypeDefinition(overload.ReturnTypeDefinition)}' on all paths", overload);
         }
 
-        if (queueBuild && !ErrorReporter.Errors.Any())
+        if (queueBuild && ErrorReporter.Errors.Count == 0)
         {
             Messages.Submit(MessageType.TypeCheckSuccessful, overload);
             ProgramIRBuilder.QueueBuildOperatorOverload(overload);
@@ -1971,7 +2091,7 @@ public static class TypeChecker
                             {
                                 ClearAstQueue();
 
-                                if (!ErrorReporter.Errors.Any())
+                                if (ErrorReporter.Errors.Count == 0)
                                 {
                                     var insertFunction = ProgramIRBuilder.CreateRunnableFunction(insertScope, insertDirectiveFunction);
                                     var code = ProgramRunner.ExecuteInsert(insertFunction, insertScope);
@@ -2058,7 +2178,7 @@ public static class TypeChecker
             var scope = GetFileScope(variable);
             VerifyGlobalVariableInitialValue(variable, scope);
 
-            if (!ErrorReporter.Errors.Any())
+            if (ErrorReporter.Errors.Count == 0)
             {
                 ProgramIRBuilder.UpdateGlobalVariable(variable, scope);
             }
@@ -2093,12 +2213,7 @@ public static class TypeChecker
         _generatedCodeLineCount += 3;
         var initialLine = _generatedCodeLineCount;
 
-        foreach (var c in code)
-        {
-            if (c == '\n')
-                _generatedCodeLineCount++;
-        }
-        _generatedCodeLineCount++;
+        _generatedCodeLineCount += (uint)code.AsSpan().Count('\n') + 1;
         _generatedCodeWriter.WriteLine(code);
 
         return initialLine;
@@ -2410,13 +2525,13 @@ public static class TypeChecker
     private static void VerifyDeclaration(DeclarationAst declaration, IFunction currentFunction, IScope scope)
     {
         // 1. Verify the variable is already defined
-        if (GetScopeIdentifier(scope, declaration.Name, out _))
+        var alreadyDefined = (scope.Parent != null && GetScopeIdentifier(scope.Parent, declaration.Name, out _))
+            || !(scope is ScopeAst localScope
+                ? ((Dictionary<string, IAst>)localScope.Identifiers).TryAdd(declaration.Name, declaration)
+                : scope.Identifiers.TryAdd(declaration.Name, declaration));
+        if (alreadyDefined)
         {
             ErrorReporter.Report($"Identifier '{declaration.Name}' already defined", declaration);
-        }
-        else
-        {
-            scope.Identifiers.TryAdd(declaration.Name, declaration);
         }
 
         if (declaration.TypeDefinition != null)
@@ -2577,18 +2692,19 @@ public static class TypeChecker
     private static void VerifyCompoundDeclaration(CompoundDeclarationAst declaration, IFunction currentFunction, IScope scope)
     {
         // 1. Verify the variables are already defined
+        var localIdentifiers = scope is ScopeAst localScope ? (Dictionary<string, IAst>)localScope.Identifiers : null;
         for (var i = 0; i < declaration.Variables.Length; i++)
         {
             var variable = declaration.Variables[i];
             if (variable != null)
             {
-                if (GetScopeIdentifier(scope, variable.Name, out _))
+                var alreadyDefined = (scope.Parent != null && GetScopeIdentifier(scope.Parent, variable.Name, out _))
+                    || !(localIdentifiers != null
+                        ? localIdentifiers.TryAdd(variable.Name, variable)
+                        : scope.Identifiers.TryAdd(variable.Name, variable));
+                if (alreadyDefined)
                 {
                     ErrorReporter.Report($"Identifier '{variable.Name}' already defined", variable);
-                }
-                else
-                {
-                    scope.Identifiers.TryAdd(variable.Name, variable);
                 }
             }
         }
@@ -2950,7 +3066,7 @@ public static class TypeChecker
                         }
                         else
                         {
-                            ErrorReporter.Report($"Operator {PrintOperator(assignment.Operator)} not applicable to types '{type.Name}' and '{valueType.Name}'", assignment.Value);
+                            ReportOperatorNotApplicable(assignment.Operator, type, valueType, assignment.Value);
                         }
                     }
                     else
@@ -2962,7 +3078,7 @@ public static class TypeChecker
                             case Operator.Or:
                                 if (lhs != TypeKind.Boolean || rhs != TypeKind.Boolean)
                                 {
-                                    ErrorReporter.Report($"Operator '{PrintOperator(assignment.Operator)}' not applicable to types '{type.Name}' and '{valueType.Name}'", assignment.Value);
+                                    ReportOperatorNotApplicable(assignment.Operator, type, valueType, assignment.Value);
                                 }
                                 break;
                                 // Invalid assignment operators
@@ -2982,13 +3098,13 @@ public static class TypeChecker
                                     !(lhs == TypeKind.Float && (rhs == TypeKind.Float || rhs == TypeKind.Integer)) &&
                                     !(lhs == TypeKind.Pointer && rhs == TypeKind.Integer && (assignment.Operator == Operator.Add || assignment.Operator == Operator.Subtract)))
                                 {
-                                    ErrorReporter.Report($"Operator '{PrintOperator(assignment.Operator)}' not applicable to types '{type.Name}' and '{valueType.Name}'", assignment.Value);
+                                    ReportOperatorNotApplicable(assignment.Operator, type, valueType, assignment.Value);
                                 }
                                 break;
                             case Operator.Modulus:
                                 if (lhs != TypeKind.Integer || rhs != TypeKind.Integer)
                                 {
-                                    ErrorReporter.Report($"Operator '{PrintOperator(assignment.Operator)}' not applicable to types '{type.Name}' and '{valueType.Name}'", assignment.Value);
+                                    ReportOperatorNotApplicable(assignment.Operator, type, valueType, assignment.Value);
                                 }
                                 break;
                                 // Requires both integer or bool types and returns more same type
@@ -2999,12 +3115,12 @@ public static class TypeChecker
                                 {
                                     if (type != valueType)
                                     {
-                                        ErrorReporter.Report($"Operator '{PrintOperator(assignment.Operator)}' not applicable to types '{type.Name}' and '{valueType.Name}'", assignment.Value);
+                                        ReportOperatorNotApplicable(assignment.Operator, type, valueType, assignment.Value);
                                     }
                                 }
                                 else if (!(lhs == TypeKind.Boolean && rhs == TypeKind.Boolean) && !(lhs == TypeKind.Integer && rhs == TypeKind.Integer))
                                 {
-                                    ErrorReporter.Report($"Operator '{PrintOperator(assignment.Operator)}' not applicable to types '{type.Name}' and '{valueType.Name}'", assignment.Value);
+                                    ReportOperatorNotApplicable(assignment.Operator, type, valueType, assignment.Value);
                                 }
                                 break;
                                 // Requires both to be integers
@@ -3014,7 +3130,7 @@ public static class TypeChecker
                             case Operator.RotateRight:
                                 if (lhs != TypeKind.Integer || rhs != TypeKind.Integer)
                                 {
-                                    ErrorReporter.Report($"Operator '{PrintOperator(assignment.Operator)}' not applicable to types '{type.Name}' and '{valueType.Name}'", assignment.Value);
+                                    ReportOperatorNotApplicable(assignment.Operator, type, valueType, assignment.Value);
                                 }
                                 else if (assignment.Value is ConstantAst constantAst)
                                 {
@@ -3201,11 +3317,6 @@ public static class TypeChecker
             }
             case StructFieldRefAst structFieldRef:
             {
-                var childCount = structFieldRef.Children.Count - 1;
-                structFieldRef.Pointers = new bool[childCount];
-                structFieldRef.Types = new IType[childCount];
-                structFieldRef.ValueIndices = new int[childCount];
-
                 IType refType;
                 switch (structFieldRef.Children[0])
                 {
@@ -3245,6 +3356,11 @@ public static class TypeChecker
                 {
                     return null;
                 }
+
+                var childCount = structFieldRef.Children.Count - 1;
+                structFieldRef.Pointers = new bool[childCount];
+                structFieldRef.Types = new IType[childCount];
+                structFieldRef.ValueIndices = new int[childCount];
 
                 for (var i = 1; i < structFieldRef.Children.Count; i++)
                 {
@@ -3572,7 +3688,7 @@ public static class TypeChecker
             case TypeKind.Pointer:
             case TypeKind.Enum:
                 // Valid types
-                return constant || !ErrorReporter.Errors.Any();
+                return constant || ErrorReporter.Errors.Count == 0;
             case null:
                 return false;
             default:
@@ -4272,7 +4388,21 @@ public static class TypeChecker
                     return null;
                 }
 
-                var compoundTypeName = string.Join(", ", types.Select(t => t.Name));
+                string compoundTypeName;
+                if (types.Length == 2)
+                {
+                    compoundTypeName = $"{types[0].Name}, {types[1].Name}";
+                }
+                else
+                {
+                    var sb = new StringBuilder();
+                    for (var i = 0; i < types.Length; i++)
+                    {
+                        if (i > 0) sb.Append(", ");
+                        sb.Append(types[i].Name);
+                    }
+                    compoundTypeName = sb.ToString();
+                }
                 if (GetType(compoundTypeName, compoundExpression.FileIndex, out var compoundType))
                 {
                     return compoundType;
@@ -4307,7 +4437,13 @@ public static class TypeChecker
                             }
                             else
                             {
-                                var largestAllowedValue = Math.Pow(2, 8 * newInt.Size) - 1;
+                                ulong largestAllowedValue = newInt.Size switch
+                                {
+                                    1 => byte.MaxValue,
+                                    2 => ushort.MaxValue,
+                                    4 => uint.MaxValue,
+                                    _ => ulong.MaxValue
+                                };
                                 if (constant.Value.UnsignedInteger > largestAllowedValue)
                                 {
                                     ErrorReporter.Report($"Value '{constant.Value.UnsignedInteger}' out of range for type '{targetType.Name}'", constant);
@@ -4316,10 +4452,22 @@ public static class TypeChecker
                         }
                         else
                         {
-                            var largestAllowedValue = Math.Pow(2, 8 * newInt.Size - 1) - 1;
+                            long largestAllowedValue = newInt.Size switch
+                            {
+                                1 => sbyte.MaxValue,
+                                2 => short.MaxValue,
+                                4 => int.MaxValue,
+                                _ => long.MaxValue
+                            };
                             if (currentInt.Signed)
                             {
-                                var lowestAllowedValue = -Math.Pow(2, 8 * newInt.Size - 1);
+                                long lowestAllowedValue = newInt.Size switch
+                                {
+                                    1 => sbyte.MinValue,
+                                    2 => short.MinValue,
+                                    4 => int.MinValue,
+                                    _ => long.MinValue
+                                };
                                 if (constant.Value.Integer < lowestAllowedValue || constant.Value.Integer > largestAllowedValue)
                                 {
                                     ErrorReporter.Report($"Value '{constant.Value.Integer}' out of range for type '{targetType.Name}'", constant);
@@ -4327,7 +4475,7 @@ public static class TypeChecker
                             }
                             else
                             {
-                                if (constant.Value.UnsignedInteger > largestAllowedValue)
+                                if (constant.Value.UnsignedInteger > (ulong)largestAllowedValue)
                                 {
                                     ErrorReporter.Report($"Value '{constant.Value.Integer}' out of range for type '{targetType.Name}'", constant);
                                 }
@@ -4376,7 +4524,12 @@ public static class TypeChecker
     {
         isConstant = false;
         structField.IsEnum = true;
-        structField.Types = new []{enumAst};
+        if (!_enumTypeArrays.TryGetValue(enumAst, out var enumTypeArray))
+        {
+            enumTypeArray = new IType[] { enumAst };
+            _enumTypeArrays[enumAst] = enumTypeArray;
+        }
+        structField.Types = enumTypeArray;
 
         if (structField.Children.Count > 2)
         {
@@ -4404,10 +4557,12 @@ public static class TypeChecker
     private static IType VerifyCall(CallAst call, IFunction currentFunction, IScope scope, out bool isConstant, IInterface function = null)
     {
         isConstant = false;
-        var argumentTypes = new IType[call.Arguments.Count];
+        var argCount = call.Arguments.Count;
+        InlineTypeBuffer argumentBuffer = default;
+        var argumentTypes = argCount <= 8 ? argumentBuffer[..argCount] : new IType[argCount];
         var argumentsError = false;
 
-        for (var i = 0; i < call.Arguments.Count; i++)
+        for (var i = 0; i < argCount; i++)
         {
             var argument = call.Arguments[i];
             var argumentType = VerifyExpression(argument, currentFunction, scope);
@@ -4418,9 +4573,10 @@ public static class TypeChecker
             argumentTypes[i] = argumentType;
         }
 
-        var specifiedArguments = new Dictionary<string, IType>();
+        Dictionary<string, IType> specifiedArguments = null;
         if (call.SpecifiedArguments != null)
         {
+            specifiedArguments = new Dictionary<string, IType>(call.SpecifiedArguments.Count);
             foreach (var (name, argument) in call.SpecifiedArguments)
             {
                 var argumentType = VerifyExpression(argument, currentFunction, scope);
@@ -4432,16 +4588,20 @@ public static class TypeChecker
             }
         }
 
+        IType[] callGenerics = null;
         if (call.Generics != null)
         {
-            foreach (var generic in call.Generics)
+            callGenerics = new IType[call.Generics.Count];
+            for (var i = 0; i < call.Generics.Count; i++)
             {
+                var generic = call.Generics[i];
                 var genericType = VerifyType(generic, scope);
                 if (genericType == null)
                 {
                     ErrorReporter.Report($"Undefined generic type '{PrintTypeDefinition(generic)}'", generic);
                     argumentsError = true;
                 }
+                callGenerics[i] = genericType;
             }
         }
 
@@ -4466,7 +4626,7 @@ public static class TypeChecker
 
         if (function == null)
         {
-            function = DetermineCallingFunction(call, argumentTypes, specifiedArguments, scope);
+            function = DetermineCallingFunction(call, argumentTypes, specifiedArguments, callGenerics, scope);
 
             if (function == null)
             {
@@ -4492,7 +4652,7 @@ public static class TypeChecker
         {
             VerifyFunctionIfNecessary(functionAst, currentFunction);
 
-            if (call.Name == "type_of" || call.Name == "size_of")
+            if (functionAst == _typeOfFunction || functionAst == _sizeOfFunction)
             {
                 IType type;
                 if (argumentTypes.Length > 0)
@@ -4584,7 +4744,7 @@ public static class TypeChecker
         return function.ReturnType;
     }
 
-    private static IInterface DetermineCallingFunction(CallAst call, IType[] arguments, Dictionary<string, IType> specifiedArguments, IScope scope)
+    private static IInterface DetermineCallingFunction(CallAst call, ReadOnlySpan<IType> arguments, Dictionary<string, IType> specifiedArguments, IType[] callGenerics, IScope scope)
     {
         var privateScope = PrivateScopes[call.FileIndex];
         var functionCount = 0;
@@ -4602,7 +4762,7 @@ public static class TypeChecker
 
             if (GlobalScope.PolymorphicFunctions.TryGetValue(call.Name, out functions))
             {
-                if (FindPolymorphicFunctionThatMatchesCall(call, arguments, specifiedArguments, scope, functions, out var function))
+                if (FindPolymorphicFunctionThatMatchesCall(call, arguments, specifiedArguments, callGenerics, scope, functions, out var function))
                 {
                     return function;
                 }
@@ -4640,7 +4800,7 @@ public static class TypeChecker
 
             if (privateScope.PolymorphicFunctions.TryGetValue(call.Name, out functions))
             {
-                if (FindPolymorphicFunctionThatMatchesCall(call, arguments, specifiedArguments, scope, functions, out var function))
+                if (FindPolymorphicFunctionThatMatchesCall(call, arguments, specifiedArguments, callGenerics, scope, functions, out var function))
                 {
                     return function;
                 }
@@ -4649,7 +4809,7 @@ public static class TypeChecker
 
             if (GlobalScope.PolymorphicFunctions.TryGetValue(call.Name, out functions))
             {
-                if (FindPolymorphicFunctionThatMatchesCall(call, arguments, specifiedArguments, scope, functions, out var function))
+                if (FindPolymorphicFunctionThatMatchesCall(call, arguments, specifiedArguments, callGenerics, scope, functions, out var function))
                 {
                     return function;
                 }
@@ -4681,17 +4841,31 @@ public static class TypeChecker
         return null;
     }
 
-    private static void ReportNoFunctionForCall(string callName, CallAst call, IType[] arguments, Dictionary<string, IType> specifiedArguments)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ReportNoFunctionForCall(string callName, CallAst call, ReadOnlySpan<IType> arguments, Dictionary<string, IType> specifiedArguments)
     {
-        if (arguments.Length > 0 || specifiedArguments.Any())
+        var hasSpecified = specifiedArguments != null && specifiedArguments.Count > 0;
+        if (arguments.Length > 0 || hasSpecified)
         {
-            var argumentTypes = string.Join(", ", arguments.Select(type => type == null ? "null" : type.Name));
-            if (arguments.Length > 0 && specifiedArguments.Any())
+            var sb = new StringBuilder();
+            for (var i = 0; i < arguments.Length; i++)
             {
-                argumentTypes += ", ";
+                if (i > 0) sb.Append(", ");
+                sb.Append(arguments[i] == null ? "null" : arguments[i].Name);
             }
-            argumentTypes += string.Join(", ", specifiedArguments.Select(arg => arg.Value == null ? $"{arg.Key}: null" : $"{arg.Key}: {arg.Value.Name}"));
-            ErrorReporter.Report($"No overload of function '{callName}' found with arguments ({argumentTypes})", call);
+            if (hasSpecified)
+            {
+                var first = arguments.Length == 0;
+                foreach (var (key, value) in specifiedArguments)
+                {
+                    if (!first) sb.Append(", ");
+                    first = false;
+                    sb.Append(key);
+                    sb.Append(": ");
+                    sb.Append(value == null ? "null" : value.Name);
+                }
+            }
+            ErrorReporter.Report($"No overload of function '{callName}' found with arguments ({sb})", call);
         }
         else
         {
@@ -4699,7 +4873,7 @@ public static class TypeChecker
         }
     }
 
-    private static bool FindFunctionThatMatchesCall(CallAst call, IType[] arguments, Dictionary<string, IType> specifiedArguments, IScope scope, List<FunctionAst> functions, out FunctionAst matchedFunction)
+    private static bool FindFunctionThatMatchesCall(CallAst call, ReadOnlySpan<IType> arguments, Dictionary<string, IType> specifiedArguments, IScope scope, List<FunctionAst> functions, out FunctionAst matchedFunction)
     {
         foreach (var function in functions)
         {
@@ -4718,7 +4892,7 @@ public static class TypeChecker
         return false;
     }
 
-    private static bool FindPolymorphicFunctionThatMatchesCall(CallAst call, IType[] arguments, Dictionary<string, IType> specifiedArguments, IScope scope, List<FunctionAst> polymorphicFunctions, out FunctionAst polymorphedFunction)
+    private static bool FindPolymorphicFunctionThatMatchesCall(CallAst call, ReadOnlySpan<IType> arguments, Dictionary<string, IType> specifiedArguments, IType[] callGenerics, IScope scope, List<FunctionAst> polymorphicFunctions, out FunctionAst polymorphedFunction)
     {
         for (var i = 0; i < polymorphicFunctions.Count; i++)
         {
@@ -4728,7 +4902,7 @@ public static class TypeChecker
                 VerifyFunctionDefinition(function);
             }
 
-            if (call.Generics != null && call.Generics.Count != function.Generics.Count)
+            if (callGenerics != null && callGenerics.Length != function.Generics.Count)
             {
                 continue;
             }
@@ -4738,23 +4912,9 @@ public static class TypeChecker
             var functionArgCount = function.ArgumentCount;
             var genericTypes = new IType[function.Generics.Count];
 
-            if (call.Generics != null)
+            if (callGenerics != null)
             {
-                var genericsError = false;
-                for (var index = 0; index < call.Generics.Count; index++)
-                {
-                    var generic = call.Generics[index];
-                    genericTypes[index] = VerifyType(generic, scope);
-                    if (genericTypes[index] == null)
-                    {
-                        genericsError = true;
-                        ErrorReporter.Report($"Undefined type '{PrintTypeDefinition(generic)}' in generic function call", generic);
-                    }
-                }
-                if (genericsError)
-                {
-                    continue;
-                }
+                Array.Copy(callGenerics, genericTypes, callGenerics.Length);
             }
 
             if (call.SpecifiedArguments != null)
@@ -4791,15 +4951,16 @@ public static class TypeChecker
                 }
             }
 
+            var callArgCount = call.Arguments.Count;
             for (var arg = 0; arg < functionArgCount; arg++)
             {
                 var functionArg = function.Arguments[arg];
-                if (specifiedArguments.ContainsKey(functionArg.Name))
+                if (specifiedArguments != null && specifiedArguments.ContainsKey(functionArg.Name))
                 {
                     continue;
                 }
 
-                var argumentAst = call.Arguments.ElementAtOrDefault(callArgIndex);
+                var argumentAst = callArgIndex < callArgCount ? call.Arguments[callArgIndex] : null;
                 if (argumentAst == null)
                 {
                     if (functionArg.Value == null)
@@ -4820,7 +4981,7 @@ public static class TypeChecker
                     }
                     else
                     {
-                        if (!VerifyArgument(argumentAst, arguments[callArgIndex],functionArg.Type))
+                        if (!VerifyArgument(argumentAst, arguments[callArgIndex], functionArg.Type))
                         {
                             match = false;
                             break;
@@ -4834,7 +4995,8 @@ public static class TypeChecker
             if (match && function.Flags.HasFlag(FunctionFlags.Params))
             {
                 var paramsArgument = function.Arguments[^1];
-                var paramsType = paramsArgument.TypeDefinition.Generics.FirstOrDefault();
+                var paramsGenerics = paramsArgument.TypeDefinition.Generics;
+                var paramsType = paramsGenerics.Count > 0 ? paramsGenerics[0] : null;
 
                 if (paramsType != null)
                 {
@@ -4951,7 +5113,7 @@ public static class TypeChecker
         return false;
     }
 
-    private static bool VerifyArguments(CallAst call, IType[] arguments, Dictionary<string, IType> specifiedArguments, IInterface function, bool varargs = false, bool Params = false, IType paramsElementType = null, bool Extern = false)
+    private static bool VerifyArguments(CallAst call, ReadOnlySpan<IType> arguments, Dictionary<string, IType> specifiedArguments, IInterface function, bool varargs = false, bool Params = false, IType paramsElementType = null, bool Extern = false)
     {
         var match = true;
         var callArgIndex = 0;
@@ -4985,15 +5147,16 @@ public static class TypeChecker
             }
         }
 
+        var callArgCount = call.Arguments.Count;
         for (var arg = 0; arg < functionArgCount; arg++)
         {
             var functionArg = function.Arguments[arg];
-            if (specifiedArguments.ContainsKey(functionArg.Name))
+            if (specifiedArguments != null && specifiedArguments.ContainsKey(functionArg.Name))
             {
                 continue;
             }
 
-            var argumentAst = call.Arguments.ElementAtOrDefault(callArgIndex);
+            var argumentAst = callArgIndex < callArgCount ? call.Arguments[callArgIndex] : null;
             if (argumentAst == null)
             {
                 if (functionArg.Value == null)
@@ -5009,7 +5172,7 @@ public static class TypeChecker
                     callArgIndex++;
                 }
                 // If the function argument is null or the argument is the last, then break
-                else if (functionArg.Value == null || callArgIndex >= call.Arguments.Count)
+                else if (functionArg.Value == null || callArgIndex >= callArgCount)
                 {
                     match = false;
                     break;
@@ -5048,10 +5211,10 @@ public static class TypeChecker
             }
         }
 
-        return match && (varargs || callArgIndex == call.Arguments.Count);
+        return match && (varargs || callArgIndex == callArgCount);
     }
 
-    private static InterfaceAst VerifyInterfaceCall(CallAst call, IAst ast, IType[] arguments, Dictionary<string, IType> specifiedArguments)
+    private static InterfaceAst VerifyInterfaceCall(CallAst call, IAst ast, ReadOnlySpan<IType> arguments, Dictionary<string, IType> specifiedArguments)
     {
         InterfaceAst interfaceAst = null;
         if (ast is DeclarationAst declaration)
@@ -5107,15 +5270,16 @@ public static class TypeChecker
 
         var match = true;
         var callArgIndex = 0;
+        var callArgCount = call.Arguments.Count;
         for (var arg = 0; arg < argCount; arg++)
         {
             var functionArg = interfaceAst.Arguments[arg];
-            if (specifiedArguments.ContainsKey(functionArg.Name))
+            if (specifiedArguments != null && specifiedArguments.ContainsKey(functionArg.Name))
             {
                 continue;
             }
 
-            var argumentAst = call.Arguments.ElementAtOrDefault(callArgIndex);
+            var argumentAst = callArgIndex < callArgCount ? call.Arguments[callArgIndex] : null;
             if (argumentAst == null)
             {
                 if (functionArg.Value == null)
@@ -5135,7 +5299,7 @@ public static class TypeChecker
             }
         }
 
-        if (match && callArgIndex == call.Arguments.Count)
+        if (match && callArgIndex == callArgCount)
         {
             return interfaceAst;
         }
@@ -5143,7 +5307,7 @@ public static class TypeChecker
         return null;
     }
 
-    private static void OrderCallArguments(CallAst call, IInterface function, IType[] argumentTypes)
+    private static void OrderCallArguments(CallAst call, IInterface function, Span<IType> argumentTypes)
     {
         // Verify call arguments match the types of the function arguments
         for (var i = 0; i < function.ArgumentCount; i++)
@@ -5157,7 +5321,7 @@ public static class TypeChecker
                 continue;
             }
 
-            var argumentAst = call.Arguments.ElementAtOrDefault(i);
+            var argumentAst = i < call.Arguments.Count ? call.Arguments[i] : null;
             if (argumentAst == null)
             {
                 call.Arguments.Insert(i, functionArg.Value);
@@ -5183,7 +5347,7 @@ public static class TypeChecker
                                 argumentTypes[i] = typeIndex.Type;
                             }
                         }
-                        else if (!TypeEquals(functionArg.Type, argument) && functionArg.Value != null)
+                        else if (functionArg.Value != null && !TypeEquals(functionArg.Type, argument))
                         {
                             call.Arguments.Insert(i, functionArg.Value);
                         }
@@ -5233,7 +5397,12 @@ public static class TypeChecker
         {
             // Return false if the generic types have been determined,
             // the type cannot be inferred from a null argument if the generics haven't been determined yet
-            return argumentType.Name == "*" || genericTypes.All(generic => generic != null);
+            if (argumentType.Name == "*") return true;
+            for (var i = 0; i < genericTypes.Length; i++)
+            {
+                if (genericTypes[i] == null) return false;
+            }
+            return true;
         }
 
         return VerifyPolymorphicArgument(callType, argumentType, genericTypes);
@@ -5255,7 +5424,7 @@ public static class TypeChecker
         }
         else
         {
-            if (argumentType.Generics.Any())
+            if (argumentType.Generics.Count > 0)
             {
                 switch (callType.TypeKind)
                 {
@@ -5356,6 +5525,18 @@ public static class TypeChecker
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ReportOperatorNotApplicable(Operator op, IType lhs, IType rhs, IAst ast)
+    {
+        ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{lhs.Name}' and '{rhs.Name}'", ast);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ReportOperatorNotApplicableNull(Operator op, IType lhs, IAst ast)
+    {
+        ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{lhs.Name}' and null", ast);
+    }
+
     private static IType VerifyExpressionType(ExpressionAst expression, IFunction currentFunction, IScope scope, out bool isConstant)
     {
         if (expression.Children == null || expression.Children.Count == 0)
@@ -5365,29 +5546,43 @@ public static class TypeChecker
         }
 
         // 1. Get the type of the initial child
-        expression.Type = VerifyExpression(expression.Children[0], currentFunction, scope, out isConstant, out bool isType);
-        if (expression.Type == null) return null;
+        var currentType = VerifyExpression(expression.Children[0], currentFunction, scope, out isConstant, out bool isType);
+        if (currentType == null)
+        {
+            expression.Type = null;
+            return null;
+        }
 
-        for (var i = 1; i < expression.Children.Count; i++)
+        var childCount = expression.Children.Count;
+        if (childCount > 5)
+        {
+            expression.ResultingTypes.EnsureCapacity(childCount - 1);
+        }
+
+        for (var i = 1; i < childCount; i++)
         {
             // 2. Get the next operator and expression type
             var op = expression.Operators[i - 1];
             var next = expression.Children[i];
             if (next is NullAst nullAst)
             {
-                if ((expression.Type.TypeKind != TypeKind.Pointer && expression.Type.TypeKind != TypeKind.Interface) || (op != Operator.Equality && op != Operator.NotEqual))
+                if ((currentType.TypeKind != TypeKind.Pointer && currentType.TypeKind != TypeKind.Interface) || (op != Operator.Equality && op != Operator.NotEqual))
                 {
-                    ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and null", next);
+                    ReportOperatorNotApplicableNull(op, currentType, next);
                 }
 
-                nullAst.TargetType = expression.Type;
-                expression.Type = TypeTable.BoolType;
-                expression.ResultingTypes.Add(expression.Type);
+                nullAst.TargetType = currentType;
+                currentType = TypeTable.BoolType;
+                expression.ResultingTypes.Add(currentType);
                 continue;
             }
 
             var nextExpressionType = VerifyExpression(next, currentFunction, scope, out var constant, out bool nextIsType);
-            if (nextExpressionType == null) return null;
+            if (nextExpressionType == null)
+            {
+                expression.Type = currentType;
+                return null;
+            }
             isConstant = isConstant && constant;
 
             // 3. Verify the operator and expression types are compatible and convert the expression type if necessary
@@ -5395,32 +5590,33 @@ public static class TypeChecker
             {
                 if (op != Operator.Equality && op != Operator.NotEqual)
                 {
-                    ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable when comparing types", expression.Children[i]);
+                    ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable when comparing types", next);
+                    expression.Type = currentType;
                     return null;
                 }
-                expression.Type = TypeTable.BoolType;
-                expression.ResultingTypes.Add(expression.Type);
+                currentType = TypeTable.BoolType;
+                expression.ResultingTypes.Add(currentType);
                 isType = false;
                 continue;
             }
 
-            var type = expression.Type.TypeKind;
+            var type = currentType.TypeKind;
             var nextType = nextExpressionType.TypeKind;
             if ((type == TypeKind.Struct && nextType == TypeKind.Struct) ||
                 (type == TypeKind.String && nextType == TypeKind.String))
             {
-                if (TypeEquals(expression.Type, nextExpressionType, true))
+                if (TypeEquals(currentType, nextExpressionType, true))
                 {
-                    var overload = VerifyOperatorOverloadType((StructAst)expression.Type, op, currentFunction, expression.Children[i], scope);
+                    var overload = VerifyOperatorOverloadType((StructAst)currentType, op, currentFunction, next, scope);
                     if (overload != null)
                     {
                         expression.OperatorOverloads[i] = overload;
-                        expression.Type = overload.ReturnType;
+                        currentType = overload.ReturnType;
                     }
                 }
                 else
                 {
-                    ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and '{nextExpressionType.Name}'", expression.Children[i]);
+                    ReportOperatorNotApplicable(op, currentType, nextExpressionType, next);
                 }
             }
             else
@@ -5432,8 +5628,8 @@ public static class TypeChecker
                     case Operator.Or:
                         if (type != TypeKind.Boolean || nextType != TypeKind.Boolean)
                         {
-                            ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and '{nextExpressionType.Name}'", expression.Children[i]);
-                            expression.Type = TypeTable.BoolType;
+                            ReportOperatorNotApplicable(op, currentType, nextExpressionType, next);
+                            currentType = TypeTable.BoolType;
                         }
                         break;
                     // Requires same types and returns bool
@@ -5443,9 +5639,9 @@ public static class TypeChecker
                             || (type == TypeKind.Type && nextType == TypeKind.Type)
                             || (type == TypeKind.Interface && nextType == TypeKind.Interface))
                         {
-                            if (!TypeEquals(expression.Type, nextExpressionType))
+                            if (!TypeEquals(currentType, nextExpressionType))
                             {
-                                ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and '{nextExpressionType.Name}'", expression.Children[i]);
+                                ReportOperatorNotApplicable(op, currentType, nextExpressionType, next);
                             }
                         }
                         else if (!(
@@ -5455,9 +5651,9 @@ public static class TypeChecker
                             (type == TypeKind.Pointer && nextType == TypeKind.Pointer))
                         )
                         {
-                            ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and '{nextExpressionType.Name}'", expression.Children[i]);
+                            ReportOperatorNotApplicable(op, currentType, nextExpressionType, next);
                         }
-                        expression.Type = TypeTable.BoolType;
+                        currentType = TypeTable.BoolType;
                         break;
                     case Operator.GreaterThan:
                     case Operator.LessThan:
@@ -5467,18 +5663,18 @@ public static class TypeChecker
                             || (type == TypeKind.Type && nextType == TypeKind.Type)
                             || (type == TypeKind.Interface && nextType == TypeKind.Interface))
                         {
-                            if (!TypeEquals(expression.Type, nextExpressionType))
+                            if (!TypeEquals(currentType, nextExpressionType))
                             {
-                                ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and '{nextExpressionType.Name}'", expression.Children[i]);
+                                ReportOperatorNotApplicable(op, currentType, nextExpressionType, next);
                             }
                         }
                         else if (!((type == TypeKind.Integer && (nextType == TypeKind.Integer || nextType == TypeKind.Float)) ||
                             (type == TypeKind.Float && (nextType == TypeKind.Integer || nextType == TypeKind.Float)) ||
                             (type == TypeKind.Pointer && nextType == TypeKind.Pointer)))
                         {
-                            ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and '{nextExpressionType.Name}'", expression.Children[i]);
+                            ReportOperatorNotApplicable(op, currentType, nextExpressionType, next);
                         }
-                        expression.Type = TypeTable.BoolType;
+                        currentType = TypeTable.BoolType;
                         break;
                     // Requires same types and returns more precise type
                     case Operator.Add:
@@ -5491,49 +5687,50 @@ public static class TypeChecker
                         {
                             if (nextType == TypeKind.Pointer)
                             {
-                                expression.Type = nextExpressionType;
+                                currentType = nextExpressionType;
                             }
                         }
                         else if ((type == TypeKind.Integer || type == TypeKind.Float) &&
                             (nextType == TypeKind.Integer || nextType == TypeKind.Float))
                         {
-                            if (expression.Type == nextExpressionType)
+                            if (currentType == nextExpressionType)
                                 break;
 
                             // For integer operations, use the larger size and convert to signed if one type is signed
                             if (type == TypeKind.Integer && nextType == TypeKind.Integer)
                             {
-                                expression.Type = GetNextIntegerType(expression.Type, nextExpressionType);
+                                currentType = GetNextIntegerType(currentType, nextExpressionType);
                             }
                             // For floating point operations, convert to the larger size
                             else if (type == TypeKind.Float && nextType == TypeKind.Float)
                             {
-                                if (expression.Type.Size < nextExpressionType.Size)
+                                if (currentType.Size < nextExpressionType.Size)
                                 {
-                                    expression.Type = nextExpressionType;
+                                    currentType = nextExpressionType;
                                 }
                             }
                             // For an int lhs and float rhs, convert to the floating point type
                             // Note that float lhs and int rhs are covered since the floating point is already selected
                             else if (nextType == TypeKind.Float)
                             {
-                                expression.Type = nextExpressionType;
+                                currentType = nextExpressionType;
                             }
                         }
                         else
                         {
-                            ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and '{nextExpressionType.Name}'", expression.Children[i]);
+                            ReportOperatorNotApplicable(op, currentType, nextExpressionType, next);
                         }
                         break;
                     case Operator.Modulus:
                         if (type != TypeKind.Integer || nextType != TypeKind.Integer)
                         {
-                            ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and '{nextExpressionType.Name}'", expression.Children[i]);
+                            ReportOperatorNotApplicable(op, currentType, nextExpressionType, next);
+                            expression.Type = currentType;
                             return null;
                         }
                         else
                         {
-                            expression.Type = GetNextIntegerType(expression.Type, nextExpressionType);
+                            currentType = GetNextIntegerType(currentType, nextExpressionType);
                         }
                         break;
                     // Requires both integer or bool types and returns more same type
@@ -5542,29 +5739,29 @@ public static class TypeChecker
                     case Operator.Xor:
                         if (type == TypeKind.Integer && nextType == TypeKind.Integer)
                         {
-                            if (expression.Type != nextExpressionType)
+                            if (currentType != nextExpressionType)
                             {
-                                expression.Type = GetNextIntegerType(expression.Type, nextExpressionType);
+                                currentType = GetNextIntegerType(currentType, nextExpressionType);
                             }
                         }
                         else if (type == TypeKind.Enum && nextType == TypeKind.Enum)
                         {
-                            if (expression.Type != nextExpressionType)
+                            if (currentType != nextExpressionType)
                             {
-                                ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and '{nextExpressionType.Name}'", expression.Children[i]);
+                                ReportOperatorNotApplicable(op, currentType, nextExpressionType, next);
                             }
                         }
                         else if (!(type == TypeKind.Boolean && nextType == TypeKind.Boolean))
                         {
-                            ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and '{nextExpressionType.Name}'", expression.Children[i]);
+                            ReportOperatorNotApplicable(op, currentType, nextExpressionType, next);
                             if (nextType == TypeKind.Boolean || nextType == TypeKind.Integer)
                             {
-                                expression.Type = nextExpressionType;
+                                currentType = nextExpressionType;
                             }
                             else if (!(type == TypeKind.Boolean || type == TypeKind.Integer))
                             {
                                 // If the type can't be determined, default to int
-                                expression.Type = TypeTable.S32Type;
+                                currentType = TypeTable.S32Type;
                             }
                         }
                         break;
@@ -5574,30 +5771,30 @@ public static class TypeChecker
                     case Operator.RotateRight:
                         if (type != TypeKind.Integer || nextType != TypeKind.Integer)
                         {
-                            ErrorReporter.Report($"Operator {PrintOperator(op)} not applicable to types '{expression.Type.Name}' and '{nextExpressionType.Name}'", expression.Children[i]);
+                            ReportOperatorNotApplicable(op, currentType, nextExpressionType, next);
                             if (type != TypeKind.Integer)
                             {
                                 if (nextType == TypeKind.Integer)
                                 {
-                                    expression.Type = nextExpressionType;
+                                    currentType = nextExpressionType;
                                 }
                                 else
                                 {
                                     // If the type can't be determined, default to int
-                                    expression.Type = TypeTable.S32Type;
+                                    currentType = TypeTable.S32Type;
                                 }
                             }
                         }
                         else if (next is ConstantAst constantAst)
                         {
-                            constantAst.Type = expression.Type;
+                            constantAst.Type = currentType;
                         }
                         break;
                 }
             }
-            expression.ResultingTypes.Add(expression.Type);
+            expression.ResultingTypes.Add(currentType);
         }
-        return expression.Type;
+        return expression.Type = currentType;
     }
 
     private static IType GetNextIntegerType(IType currentType, IType nextType)
@@ -5688,7 +5885,7 @@ public static class TypeChecker
         }
         if (type.BaseStructName != null && _polymorphicOperatorOverloads.TryGetValue(type.BaseStructName, out var polymorphicOverloads) && polymorphicOverloads.TryGetValue(op, out var polymorphicOverload))
         {
-            var polymorphedOverload = Polymorpher.CreatePolymorphedOperatorOverload(polymorphicOverload, type.GenericTypes.ToArray());
+            var polymorphedOverload = Polymorpher.CreatePolymorphedOperatorOverload(polymorphicOverload, type.GenericTypes);
             if (overloads == null)
             {
                 _operatorOverloads[type.Name] = overloads = new Dictionary<Operator, OperatorOverloadAst>();
@@ -5825,7 +6022,7 @@ public static class TypeChecker
 
         if (type.IsGeneric)
         {
-            if (type.Generics.Any())
+            if (type.Generics.Count > 0)
             {
                 ErrorReporter.Report("Generic type cannot have additional generic types", type);
             }
@@ -5881,7 +6078,7 @@ public static class TypeChecker
             return null;
         }
 
-        var hasGenerics = type.Generics.Any();
+        var hasGenerics = type.Generics.Count > 0;
 
         switch (type.Name)
         {
@@ -6238,7 +6435,7 @@ public static class TypeChecker
             return genericTypes[type.GenericIndex]?.Name ?? string.Empty;
         }
 
-        if (!type.Generics.Any())
+        if (type.Generics.Count == 0)
         {
             return type.Name;
         }
@@ -6252,12 +6449,9 @@ public static class TypeChecker
         else
         {
             sb.Append(type.Name);
-            if (type.Generics.Any())
-            {
-                sb.Append('<');
-                PrintGenericTypes(type, genericTypes, sb);
-                sb.Append('>');
-            }
+            sb.Append('<');
+            PrintGenericTypes(type, genericTypes, sb);
+            sb.Append('>');
         }
 
         return sb.ToString();
@@ -6284,7 +6478,7 @@ public static class TypeChecker
         else
         {
             sb.Append(type.Name);
-            if (type.Generics.Any())
+            if (type.Generics.Count > 0)
             {
                 sb.Append('<');
                 PrintGenericTypes(type, genericTypes, sb);
