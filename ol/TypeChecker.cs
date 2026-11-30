@@ -284,13 +284,13 @@ public static class TypeChecker
                 }
                 break;
             case FunctionAst function:
-                if (!function.Flags.HasFlag(FunctionFlags.Verified))
+                if ((function.Flags & FunctionFlags.Verified) == 0)
                 {
                     VerifyFunction(function);
                 }
                 break;
             case OperatorOverloadAst overload:
-                if (!overload.Flags.HasFlag(FunctionFlags.Verified))
+                if ((overload.Flags & FunctionFlags.Verified) == 0)
                 {
                     VerifyOperatorOverload(overload);
                 }
@@ -573,7 +573,7 @@ public static class TypeChecker
         }
         else
         {
-            if (function.Flags.HasFlag(FunctionFlags.Extern))
+            if ((function.Flags & FunctionFlags.Extern) != 0)
             {
                 if (function.Private)
                 {
@@ -1350,7 +1350,7 @@ public static class TypeChecker
             {
                 ErrorReporter.Report($"Size of Array does not need to be specified for return type of function '{function.Name}'", function.ReturnTypeDefinition.Count);
             }
-            else if (function.Flags.HasFlag(FunctionFlags.Extern) && function.ReturnType?.TypeKind == TypeKind.String)
+            else if ((function.Flags & FunctionFlags.Extern) != 0 && function.ReturnType?.TypeKind == TypeKind.String)
             {
                 function.ReturnType = TypeTable.RawStringType;
             }
@@ -1390,7 +1390,7 @@ public static class TypeChecker
 
             if (isVarargs)
             {
-                if (function.Flags.HasFlag(FunctionFlags.Varargs) || function.Flags.HasFlag(FunctionFlags.Params))
+                if ((function.Flags & (FunctionFlags.Varargs | FunctionFlags.Params)) != 0)
                 {
                     ErrorReporter.Report($"Function '{function.Name}' cannot have multiple varargs", argument.TypeDefinition);
                 }
@@ -1398,7 +1398,7 @@ public static class TypeChecker
             }
             else if (isParams)
             {
-                if (function.Flags.HasFlag(FunctionFlags.Varargs) || function.Flags.HasFlag(FunctionFlags.Params))
+                if ((function.Flags & (FunctionFlags.Varargs | FunctionFlags.Params)) != 0)
                 {
                     ErrorReporter.Report($"Function '{function.Name}' cannot have multiple varargs", argument.TypeDefinition);
                 }
@@ -1422,15 +1422,15 @@ public static class TypeChecker
             }
             else
             {
-                if (function.Flags.HasFlag(FunctionFlags.Varargs))
+                if ((function.Flags & FunctionFlags.Varargs) != 0)
                 {
                     ErrorReporter.Report($"Cannot declare argument '{argument.Name}' following varargs", argument);
                 }
-                else if (function.Flags.HasFlag(FunctionFlags.Params))
+                else if ((function.Flags & FunctionFlags.Params) != 0)
                 {
                     ErrorReporter.Report($"Cannot declare argument '{argument.Name}' following params", argument);
                 }
-                else if (function.Flags.HasFlag(FunctionFlags.Extern) && argument.Type?.TypeKind == TypeKind.String)
+                else if ((function.Flags & FunctionFlags.Extern) != 0 && argument.Type?.TypeKind == TypeKind.String)
                 {
                     argument.Type = TypeTable.RawStringType;
                 }
@@ -1479,7 +1479,7 @@ public static class TypeChecker
             }
         }
 
-        if (function.Flags.HasFlag(FunctionFlags.Varargs) || function.Flags.HasFlag(FunctionFlags.Params))
+        if ((function.Flags & (FunctionFlags.Varargs | FunctionFlags.Params)) != 0)
         {
             function.ArgumentCount = function.Arguments.Count - 1;
         }
@@ -1488,24 +1488,24 @@ public static class TypeChecker
             function.ArgumentCount = function.Arguments.Count;
         }
 
-        if (function.Flags.HasFlag(FunctionFlags.PassCallLocation))
+        if ((function.Flags & FunctionFlags.PassCallLocation) != 0)
         {
             function.Arguments.Add(new DeclarationAst { Name = "file", Verified = true, Type = TypeTable.StringType });
             function.Arguments.Add(new DeclarationAst { Name = "line", Verified = true, Type = TypeTable.S32Type });
             function.Arguments.Add(new DeclarationAst { Name = "column", Verified = true, Type = TypeTable.S32Type });
         }
 
-        if (function.Flags.HasFlag(FunctionFlags.Inline))
+        if ((function.Flags & FunctionFlags.Inline) != 0)
         {
-            if (function.Flags.HasFlag(FunctionFlags.Extern))
+            if ((function.Flags & FunctionFlags.Extern) != 0)
             {
                 ErrorReporter.Report("Extern functions cannot be inlined, remove #inline directive from function definition", function);
             }
-            else if (function.Flags.HasFlag(FunctionFlags.Compiler))
+            else if ((function.Flags & FunctionFlags.Compiler) != 0)
             {
                 ErrorReporter.Report("Functions that call the compiler cannot be inlined, remove #inline directive from function definition", function);
             }
-            else if (function.Flags.HasFlag(FunctionFlags.Syscall))
+            else if ((function.Flags & FunctionFlags.Syscall) != 0)
             {
                 ErrorReporter.Report("System calls are already inlined, remove #inline directive", function);
             }
@@ -1529,7 +1529,7 @@ public static class TypeChecker
                 ErrorReporter.Report("The main function cannot have generics", function);
             }
 
-            if (function.Flags.HasFlag(FunctionFlags.Extern))
+            if ((function.Flags & FunctionFlags.Extern) != 0)
             {
                 ErrorReporter.Report("The main function cannot be extern", function);
             }
@@ -1541,7 +1541,7 @@ public static class TypeChecker
             TypeTable.Add(function);
             TypeTable.CreateTypeInfo(function);
 
-            if (function.Flags.HasFlag(FunctionFlags.Extern))
+            if ((function.Flags & FunctionFlags.Extern) != 0)
             {
                 if (function.LibraryName != null)
                 {
@@ -1558,7 +1558,7 @@ public static class TypeChecker
                 Messages.Submit(MessageType.TypeCheckSuccessful, function);
                 function.Flags |= FunctionFlags.Verified;
             }
-            else if (function.Flags.HasFlag(FunctionFlags.Compiler) || function.Flags.HasFlag(FunctionFlags.Syscall))
+            else if ((function.Flags & (FunctionFlags.Compiler | FunctionFlags.Syscall)) != 0)
             {
                 Messages.Submit(MessageType.TypeCheckSuccessful, function);
                 function.Flags |= FunctionFlags.Verified;
@@ -1874,7 +1874,7 @@ public static class TypeChecker
 
     public static void VerifyFunction(FunctionAst function, bool queueBuild = true)
     {
-        if (!function.Flags.HasFlag(FunctionFlags.DefinitionVerified))
+        if ((function.Flags & FunctionFlags.DefinitionVerified) == 0)
         {
             if (!VerifyFunctionDefinition(function))
             {
@@ -1928,7 +1928,7 @@ public static class TypeChecker
             }
         }
 
-        if (queueBuild && ErrorReporter.Errors.Count == 0 && !function.Flags.HasFlag(FunctionFlags.Inline))
+        if (queueBuild && ErrorReporter.Errors.Count == 0 && (function.Flags & FunctionFlags.Inline) == 0)
         {
             Messages.Submit(MessageType.TypeCheckSuccessful, function);
             ProgramIRBuilder.QueueBuildFunction(function);
@@ -4034,16 +4034,16 @@ public static class TypeChecker
 
     private static void VerifyFunctionIfNecessary(FunctionAst function, IFunction currentFunction)
     {
-        if (function.Flags.HasFlag(FunctionFlags.Extern))
+        if ((function.Flags & FunctionFlags.Extern) != 0)
         {
-            if (!function.Flags.HasFlag(FunctionFlags.Verified))
+            if ((function.Flags & FunctionFlags.Verified) == 0)
             {
                 VerifyFunctionDefinition(function);
             }
         }
-        else if (!function.Flags.HasFlag(FunctionFlags.Verified) && function != currentFunction && !function.Flags.HasFlag(FunctionFlags.Queued))
+        else if ((function.Flags & (FunctionFlags.Verified | FunctionFlags.Queued)) == 0 && function != currentFunction)
         {
-            if (!function.Flags.HasFlag(FunctionFlags.DefinitionVerified))
+            if ((function.Flags & FunctionFlags.DefinitionVerified) == 0)
             {
                 VerifyFunctionDefinition(function);
             }
@@ -4615,7 +4615,7 @@ public static class TypeChecker
                 }
                 if (GetExistingPolymorphicFunction(call.Name, call.FileIndex, out existingFunction))
                 {
-                    return existingFunction.Flags.HasFlag(FunctionFlags.ReturnTypeHasGenerics) ? null : existingFunction.ReturnType;
+                    return (existingFunction.Flags & FunctionFlags.ReturnTypeHasGenerics) != 0 ? null : existingFunction.ReturnType;
                 }
 
                 ErrorReporter.Report($"Call to undefined function '{call.Name}'", call);
@@ -4672,7 +4672,7 @@ public static class TypeChecker
                 }
             }
 
-            if (currentFunction != null && !currentFunction.Flags.HasFlag(FunctionFlags.CallsCompiler) && (functionAst.Flags.HasFlag(FunctionFlags.Compiler) || functionAst.Flags.HasFlag(FunctionFlags.CallsCompiler)))
+            if (currentFunction != null && (currentFunction.Flags & FunctionFlags.CallsCompiler) == 0 && (functionAst.Flags & (FunctionFlags.Compiler | FunctionFlags.CallsCompiler)) != 0)
             {
                 currentFunction.Flags |= FunctionFlags.CallsCompiler;
             }
@@ -4680,14 +4680,14 @@ public static class TypeChecker
             call.Function = functionAst;
             if (call.Inline)
             {
-                if (!functionAst.Flags.HasFlag(FunctionFlags.Verified) && function != currentFunction)
+                if ((functionAst.Flags & FunctionFlags.Verified) == 0 && function != currentFunction)
                 {
                     VerifyFunction(functionAst);
                 }
             }
-            else if (functionAst.Flags.HasFlag(FunctionFlags.Inline))
+            else if ((functionAst.Flags & FunctionFlags.Inline) != 0)
             {
-                if (!functionAst.Flags.HasFlag(FunctionFlags.Verified) && function != currentFunction)
+                if ((functionAst.Flags & FunctionFlags.Verified) == 0 && function != currentFunction)
                 {
                     VerifyFunction(functionAst);
                 }
@@ -4697,7 +4697,7 @@ public static class TypeChecker
             OrderCallArguments(call, function, argumentTypes);
 
             // Verify varargs call arguments
-            if (functionAst.Flags.HasFlag(FunctionFlags.Params))
+            if ((functionAst.Flags & FunctionFlags.Params) != 0)
             {
                 var paramsType = functionAst.ParamsElementType;
 
@@ -4877,12 +4877,12 @@ public static class TypeChecker
     {
         foreach (var function in functions)
         {
-            if (!function.Flags.HasFlag(FunctionFlags.DefinitionVerified))
+            if ((function.Flags & FunctionFlags.DefinitionVerified) == 0)
             {
                 VerifyFunctionDefinition(function);
             }
 
-            if (VerifyArguments(call, arguments, specifiedArguments, function, function.Flags.HasFlag(FunctionFlags.Varargs), function.Flags.HasFlag(FunctionFlags.Params), function.ParamsElementType, function.Flags.HasFlag(FunctionFlags.Extern)))
+            if (VerifyArguments(call, arguments, specifiedArguments, function, (function.Flags & FunctionFlags.Varargs) != 0, (function.Flags & FunctionFlags.Params) != 0, function.ParamsElementType, (function.Flags & FunctionFlags.Extern) != 0))
             {
                 matchedFunction = function;
                 return true;
@@ -4897,7 +4897,7 @@ public static class TypeChecker
         for (var i = 0; i < polymorphicFunctions.Count; i++)
         {
             var function = polymorphicFunctions[i];
-            if (!function.Flags.HasFlag(FunctionFlags.DefinitionVerified))
+            if ((function.Flags & FunctionFlags.DefinitionVerified) == 0)
             {
                 VerifyFunctionDefinition(function);
             }
@@ -4992,7 +4992,7 @@ public static class TypeChecker
             }
 
             var passArrayToParams = false;
-            if (match && function.Flags.HasFlag(FunctionFlags.Params))
+            if (match && (function.Flags & FunctionFlags.Params) != 0)
             {
                 var paramsArgument = function.Arguments[^1];
                 var paramsGenerics = paramsArgument.TypeDefinition.Generics;
@@ -5063,7 +5063,7 @@ public static class TypeChecker
                 }
             }
 
-            if (match && (function.Flags.HasFlag(FunctionFlags.Varargs) || callArgIndex == call.Arguments.Count))
+            if (match && ((function.Flags & FunctionFlags.Varargs) != 0 || callArgIndex == call.Arguments.Count))
             {
                 call.PassArrayToParams = passArrayToParams;
                 var uniqueName = $"{function.Name}.{i}.{string.Join('.', genericTypes.Select(type => type.TypeIndex))}";
@@ -5876,7 +5876,7 @@ public static class TypeChecker
     {
         if (_operatorOverloads.TryGetValue(type.Name, out var overloads) && overloads.TryGetValue(op, out var overload))
         {
-            if (!overload.Flags.HasFlag(FunctionFlags.Verified) && overload != currentFunction && !overload.Flags.HasFlag(FunctionFlags.DefinitionVerified))
+            if ((overload.Flags & (FunctionFlags.Verified | FunctionFlags.DefinitionVerified)) == 0 && overload != currentFunction)
             {
                 VerifyOperatorOverloadDefinition(overload);
                 _astCompleteQueue.Enqueue(overload);

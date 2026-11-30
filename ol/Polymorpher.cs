@@ -44,7 +44,7 @@ public static class Polymorpher
             FileIndex = baseInterface.FileIndex, Line = baseInterface.Line, Column = baseInterface.Column, Name = name,
             Private = baseInterface.Private || privateGenericTypes, ArgumentCount = baseInterface.ArgumentCount,
             BaseInterfaceName = baseInterface.Name, GenericTypes = genericTypes,
-            ReturnTypeDefinition = baseInterface.Flags.HasFlag(FunctionFlags.ReturnTypeHasGenerics) ?
+            ReturnTypeDefinition = (baseInterface.Flags & FunctionFlags.ReturnTypeHasGenerics) != 0 ?
                 CopyType(baseInterface.ReturnTypeDefinition, genericTypes) :
                 baseInterface.ReturnTypeDefinition
         };
@@ -68,7 +68,7 @@ public static class Polymorpher
         function.ArgumentCount = baseFunction.ArgumentCount;
         function.ParamsElementType = baseFunction.ParamsElementType;
 
-        if (baseFunction.Flags.HasFlag(FunctionFlags.ReturnTypeHasGenerics))
+        if ((baseFunction.Flags & FunctionFlags.ReturnTypeHasGenerics) != 0)
         {
             function.ReturnTypeDefinition = CopyType(baseFunction.ReturnTypeDefinition, genericTypes);
         }
@@ -97,7 +97,7 @@ public static class Polymorpher
         overload.Name = $"operator {TypeChecker.PrintOperator(overload.Operator)} {TypeChecker.PrintTypeDefinition(overload.Type)}";
         overload.FunctionIndex = ProgramIRBuilder.AddFunction(overload);
         overload.Flags = baseOverload.Flags;
-        overload.ReturnTypeDefinition = baseOverload.Flags.HasFlag(FunctionFlags.ReturnTypeHasGenerics) ? CopyType(baseOverload.ReturnTypeDefinition, genericTypes) : baseOverload.ReturnTypeDefinition;
+        overload.ReturnTypeDefinition = (baseOverload.Flags & FunctionFlags.ReturnTypeHasGenerics) != 0 ? CopyType(baseOverload.ReturnTypeDefinition, genericTypes) : baseOverload.ReturnTypeDefinition;
 
         foreach (var argument in baseOverload.Arguments)
         {

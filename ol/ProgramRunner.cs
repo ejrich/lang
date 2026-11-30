@@ -438,7 +438,7 @@ public static unsafe class ProgramRunner
         if (functionDef?.Body != null)
         {
             var inserted = TypeChecker.InsertCode(codeString, functionDef, functionDef.Body, fileIndex, line, column);
-            if (functionDef.Flags.HasFlag(FunctionFlags.Verified))
+            if ((functionDef.Flags & FunctionFlags.Verified) != 0)
             {
                 TypeChecker.VerifyScope(functionDef.Body, functionDef, endIndex: inserted);
                 if (!ErrorReporter.Errors.Any())
@@ -504,7 +504,7 @@ public static unsafe class ProgramRunner
             }
             else if (function.Source is FunctionAst functionAst)
             {
-                if (!functionAst.Flags.HasFlag(FunctionFlags.Verified))
+                if ((functionAst.Flags & FunctionFlags.Verified) == 0)
                 {
                     TypeChecker.VerifyFunction(functionAst, false);
                 }
@@ -512,7 +512,7 @@ public static unsafe class ProgramRunner
             }
             else if (function.Source is OperatorOverloadAst overload)
             {
-                if (!overload.Flags.HasFlag(FunctionFlags.Verified))
+                if ((overload.Flags & FunctionFlags.Verified) == 0)
                 {
                     TypeChecker.VerifyOperatorOverload(overload, false);
                 }
@@ -1778,14 +1778,14 @@ public static unsafe class ProgramRunner
 
     private static Register MakeCall(FunctionIR callingFunction, InstructionValue[] arguments, ReadOnlySpan<Register> registers, IntPtr stackPointer, FunctionIR function, ReadOnlySpan<Register> functionArgs, int externIndex, int fileIndex, uint line, uint column)
     {
-        if (callingFunction.Source.Flags.HasFlag(FunctionFlags.Extern))
+        if ((callingFunction.Source.Flags & FunctionFlags.Extern) != 0)
         {
             var functionAst = (FunctionAst)callingFunction.Source;
             var functionPointer = GetExternFunctionPointer(functionAst);
             return MakeCallToFunctionPointer(functionPointer, functionAst.ReturnType, arguments, registers, stackPointer, function, functionArgs);
         }
 
-        if (callingFunction.Source.Flags.HasFlag(FunctionFlags.Compiler))
+        if ((callingFunction.Source.Flags & FunctionFlags.Compiler) != 0)
         {
             var returnValue = new Register();
             switch (callingFunction.Source.Name)
@@ -2532,7 +2532,7 @@ public static unsafe class ProgramRunner
         if (function.FunctionPointer != IntPtr.Zero) return function.FunctionPointer;
 
         var argumentTypes = new Type[function.Source.Arguments.Count];
-        if (function.Source.Flags.HasFlag(FunctionFlags.Extern))
+        if ((function.Source.Flags & FunctionFlags.Extern) != 0)
         {
             var functionAst = (FunctionAst)function.Source;
             function.FunctionPointer = GetExternFunctionPointer(functionAst);

@@ -68,12 +68,12 @@ public static class ProgramIRBuilder
 
         EmitScope(functionIR, function.Body, function.ReturnType, null, null);
 
-        if (function.Flags.HasFlag(FunctionFlags.ReturnVoidAtEnd))
+        if ((function.Flags & FunctionFlags.ReturnVoidAtEnd) != 0)
         {
             functionIR.Instructions.Add(new Instruction {Type = InstructionType.ReturnVoid, Scope = function.Body});
         }
 
-        if (function.Flags.HasFlag(FunctionFlags.PrintIR))
+        if ((function.Flags & FunctionFlags.PrintIR) != 0)
         {
             PrintFunction(function.Name, functionIR);
         }
@@ -116,7 +116,7 @@ public static class ProgramIRBuilder
 
         EmitScope(functionIR, overload.Body, overload.ReturnType, null, null);
 
-        if (overload.Flags.HasFlag(FunctionFlags.PrintIR))
+        if ((overload.Flags & FunctionFlags.PrintIR) != 0)
         {
             PrintFunction(overload.Name, functionIR);
         }
@@ -2645,10 +2645,10 @@ public static class ProgramIRBuilder
             return null;
         }
 
-        var argumentCount = call.Function.Flags.HasFlag(FunctionFlags.Varargs) ? call.Arguments.Count : call.Function.Arguments.Count;
+        var argumentCount = (call.Function.Flags & FunctionFlags.Varargs) != 0 ? call.Arguments.Count : call.Function.Arguments.Count;
         var arguments = new InstructionValue[argumentCount];
 
-        if (callFunction.Flags.HasFlag(FunctionFlags.Params))
+        if ((callFunction.Flags & FunctionFlags.Params) != 0)
         {
             for (var i = 0; i < argumentCount - 1; i++)
             {
@@ -2725,7 +2725,7 @@ public static class ProgramIRBuilder
                 arguments[argumentCount - 1] = paramsValue;
             }
         }
-        else if (callFunction.Flags.HasFlag(FunctionFlags.Varargs))
+        else if ((callFunction.Flags & FunctionFlags.Varargs) != 0)
         {
             var i = 0;
             for (; i < callFunction.Arguments.Count - 1; i++)
@@ -2745,7 +2745,7 @@ public static class ProgramIRBuilder
                 arguments[i] = argument;
             }
         }
-        else if (callFunction.Flags.HasFlag(FunctionFlags.PassCallLocation))
+        else if ((callFunction.Flags & FunctionFlags.PassCallLocation) != 0)
         {
             var i = 0;
             for (; i < callFunction.ArgumentCount; i++)
@@ -2778,7 +2778,7 @@ public static class ProgramIRBuilder
         }
         else
         {
-            var externCall = callFunction.Flags.HasFlag(FunctionFlags.Extern);
+            var externCall = (callFunction.Flags & FunctionFlags.Extern) != 0;
             for (var i = 0; i < argumentCount; i++)
             {
                 var functionArg = callFunction.Arguments[i];
@@ -2803,7 +2803,7 @@ public static class ProgramIRBuilder
                 }
             }
 
-            if (callFunction.Flags.HasFlag(FunctionFlags.Syscall))
+            if ((callFunction.Flags & FunctionFlags.Syscall) != 0)
             {
                 return EmitSyscall(function, callFunction, arguments, scope);
             }

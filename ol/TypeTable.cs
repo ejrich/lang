@@ -360,7 +360,7 @@ public static unsafe class TypeTable
                 var functionTypeInfo = new FunctionTypeInfo {Name = name, Type = TypeKind.Function};
                 functionTypeInfo.ReturnType = TypeInfos[function.ReturnType.TypeIndex];
 
-                if (function.Flags.HasFlag(FunctionFlags.Varargs))
+                if ((function.Flags & FunctionFlags.Varargs) != 0)
                 {
                     if (function.Arguments.Count > 1)
                     {
