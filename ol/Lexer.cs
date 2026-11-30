@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 
@@ -6,22 +7,7 @@ namespace ol;
 
 public static class Lexer
 {
-    private static readonly IDictionary<char, char> _escapableCharacters = new Dictionary<char, char>
-    {
-        {'\'', '\''},
-        {'"', '"'},
-        {'\\', '\\'},
-        {'a', '\a'},
-        {'b', '\b'},
-        {'f', '\f'},
-        {'n', '\n'},
-        {'r', '\r'},
-        {'t', '\t'},
-        {'v', '\v'},
-        {'0', '\0'}
-    };
-
-    private static readonly IDictionary<string, TokenType> _reservedTokens = new Dictionary<string, TokenType>
+    private static readonly FrozenDictionary<string, TokenType>.AlternateLookup<ReadOnlySpan<char>> _reservedTokens = new Dictionary<string, TokenType>
     {
         {"return", TokenType.Return},
         {"true", TokenType.Boolean},
@@ -46,7 +32,7 @@ public static class Lexer
         {"case", TokenType.Case},
         {"default", TokenType.Default},
         {"defer", TokenType.Defer},
-    };
+    }.ToFrozenDictionary().GetAlternateLookup<ReadOnlySpan<char>>();
 
     public static List<Token> LoadFileTokens(string filePath, int fileIndex)
     {
@@ -58,8 +44,10 @@ public static class Lexer
         return tokens;
     }
 
-    public static void ParseTokens(string fileText, int fileIndex, List<Token> tokens, uint line = 1)
+    public static void ParseTokens(ReadOnlySpan<char> fileText, int fileIndex, List<Token> tokens, uint line = 1)
     {
+        var stringCache = new Dictionary<string, string>().GetAlternateLookup<ReadOnlySpan<char>>();
+
         Token token;
         uint column = 0;
 
@@ -171,7 +159,7 @@ public static class Lexer
 
                             if (character == '"' && i + 2 < fileText.Length && fileText[i + 1] == '"' && fileText[i + 2] == '"')
                             {
-                                token.Value = fileText.Substring(startIndex, i - startIndex);
+                                token.Value = fileText.Slice(startIndex, i - startIndex).ToString();
                                 i += 2;
                                 tokens.Add(token);
                                 literalClosed = true;
@@ -203,7 +191,7 @@ public static class Lexer
                             }
                             else if (literalEscapeToken)
                             {
-                                if (_escapableCharacters.TryGetValue(character, out var escapedCharacter))
+                                if (IsEscapableCharacter(character, out var escapedCharacter))
                                 {
                                     token.Value += escapedCharacter;
                                 }
@@ -247,12 +235,12 @@ public static class Lexer
                     if (character == '\\')
                     {
                         character = fileText[++i];
-                        if (_escapableCharacters.TryGetValue(character, out var escapedCharacter))
+                        if (IsEscapableCharacter(character, out var escapedCharacter))
                         {
                             token = new Token
                             {
                                 Type = TokenType.Character,
-                                Value = escapedCharacter.ToString(),
+                                Value = escapedCharacter,
                                 Line = line,
                                 Column = column
                             };
@@ -458,7 +446,7 @@ public static class Lexer
                             column++;
                         }
 
-                        token.Value = fileText.Substring(startIndex, i - startIndex + offset);
+                        token.Value = fileText.Slice(startIndex, i - startIndex + offset).ToString();
                     }
                     else
                     {
@@ -582,7 +570,23 @@ public static class Lexer
                     token = new Token
                     {
                         Type = (TokenType)character,
-                        Value = character.ToString(),
+                        Value = character switch
+                        {
+                            '(' => "(",
+                            ')' => ")",
+                            '[' => "[",
+                            ']' => "]",
+                            '{' => "{",
+                            '}' => "}",
+                            '^' => "^",
+                            '*' => "*",
+                            '%' => "%",
+                            ':' => ":",
+                            ';' => ";",
+                            ',' => ",",
+                            '#' => "#",
+                            _   => null
+                        },
                         Line = line,
                         Column = column
                     };
@@ -654,7 +658,7 @@ public static class Lexer
                         column++;
                     }
 
-                    token.Value = fileText.Substring(startIndex, i - startIndex + offset);
+                    token.Value = fileText.Slice(startIndex, i - startIndex + offset).ToString();
                     tokens.Add(token);
                     break;
                 }
@@ -692,11 +696,21 @@ public static class Lexer
                         column++;
                     }
 
-                    token.Value = fileText.Substring(startIndex, i - startIndex + offset);
+                    var value = fileText.Slice(startIndex, i - startIndex + offset);
 
-                    if (_reservedTokens.TryGetValue(token.Value, out var type))
+                    if (_reservedTokens.TryGetValue(value, out var type))
                     {
                         token.Type = type;
+                    }
+
+                    if (stringCache.TryGetValue(value, out var cachedString))
+                    {
+                        token.Value = cachedString;
+                    }
+                    else
+                    {
+                        token.Value = value.ToString();
+                        stringCache[value] = token.Value;
                     }
 
                     tokens.Add(token);
@@ -704,6 +718,27 @@ public static class Lexer
                 }
             }
         }
+    }
+
+    private static bool IsEscapableCharacter(char character, out string value)
+    {
+        value = character switch
+        {
+            '\'' => "\'",
+            '"'  => "\"",
+            '\\' => "\\",
+            'a'  => "\a",
+            'b'  => "\b",
+            'f'  => "\f",
+            'n'  => "\n",
+            'r'  => "\r",
+            't'  => "\t",
+            'v'  => "\v",
+            '0'  => "\0",
+            _    => null
+        };
+
+        return value != null;
     }
 
     private static bool IsHexLetter(char character)
