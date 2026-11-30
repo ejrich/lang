@@ -2524,6 +2524,8 @@ public static class TypeChecker
 
     private static void VerifyDeclaration(DeclarationAst declaration, IFunction currentFunction, IScope scope)
     {
+        var errorCount = ErrorReporter.Errors.Count;
+
         // 1. Verify the variable is already defined
         var alreadyDefined = (scope.Parent != null && GetScopeIdentifier(scope.Parent, declaration.Name, out _))
             || !(scope is ScopeAst localScope
@@ -2679,10 +2681,13 @@ public static class TypeChecker
         // 7. Verify constant values
         if (declaration.Constant)
         {
-            declaration.ConstantIndex = currentFunction.ConstantCount++;
             if (!declarationIsConstant)
             {
                 ErrorReporter.Report($"Constant variable '{declaration.Name}' should be assigned a constant value", declaration);
+            }
+            else if (declaration.Type != null && errorCount == ErrorReporter.Errors.Count)
+            {
+                ProgramIRBuilder.EmitConstant(declaration, scope);
             }
         }
 
@@ -3482,7 +3487,7 @@ public static class TypeChecker
         switch (structField.Children[0])
         {
             case IdentifierAst identifier:
-                if (!GetScopeIdentifier(scope, identifier.Name, out var value, out var global))
+                if (!GetScopeIdentifier(scope, identifier.Name, out var value, out _))
                 {
                     ErrorReporter.Report($"Identifier '{identifier.Name}' not defined", structField);
                     return null;
@@ -3499,7 +3504,6 @@ public static class TypeChecker
                         refType = declaration.Type;
                         if (declaration.Constant && refType?.TypeKind == TypeKind.String)
                         {
-                            structField.GlobalConstant = global;
                             structField.ConstantIndex = declaration.ConstantIndex;
                             return VerifyConstantStringField(structField, out isConstant);
                         }
@@ -4133,17 +4137,10 @@ public static class TypeChecker
                             }
                         }
                         isConstant = declaration.Constant;
-                        if (getArrayLength && isConstant && declaration.Type.TypeKind == TypeKind.Integer)
+                        if (getArrayLength && isConstant && declaration.Type.TypeKind == TypeKind.Integer && !ErrorReporter.Errors.Any())
                         {
-                            if (declaration.Value is ConstantAst constValue)
-                            {
-                                arrayLength = (uint)constValue.Value.UnsignedInteger;
-                            }
-                            else
-                            {
-                                var constantValue = ProgramIRBuilder.EmitConstantIR(declaration.Value, null, scope);
-                                arrayLength = (uint)constantValue.ConstantValue.UnsignedInteger;
-                            }
+                            var constantValue = ProgramIRBuilder.GetConstant(declaration.ConstantIndex);
+                            arrayLength = (uint)constantValue.ConstantValue.UnsignedInteger;
                         }
                         return declaration.Type;
                     case VariableAst variable:
@@ -4292,9 +4289,9 @@ public static class TypeChecker
             case ExpressionAst expression:
             {
                 var type = VerifyExpressionType(expression, currentFunction, scope, out isConstant);
-                if (getArrayLength && isConstant && type.TypeKind == TypeKind.Integer)
+                if (getArrayLength && isConstant && type.TypeKind == TypeKind.Integer && !ErrorReporter.Errors.Any())
                 {
-                    var constantValue = ProgramIRBuilder.EmitConstantIR(expression, null, scope);
+                    var constantValue = ProgramIRBuilder.EmitConstantIR(expression, scope);
                     arrayLength = (uint)constantValue.ConstantValue.UnsignedInteger;
                 }
                 return type;

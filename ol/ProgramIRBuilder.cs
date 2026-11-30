@@ -39,7 +39,6 @@ public static class ProgramIRBuilder
         while (functionIR.Executing);
         if (WritingLocked(functionIR)) return;
 
-        functionIR.Constants = new InstructionValue[function.ConstantCount];
         functionIR.Allocations = new();
         functionIR.Pointers = new();
         functionIR.Instructions = new();
@@ -97,7 +96,6 @@ public static class ProgramIRBuilder
         while (functionIR.Executing);
         if (WritingLocked(functionIR)) return;
 
-        functionIR.Constants = new InstructionValue[overload.ConstantCount];
         functionIR.Allocations = new();
         functionIR.Pointers = new();
         functionIR.Instructions = new();
@@ -134,7 +132,7 @@ public static class ProgramIRBuilder
 
     public static FunctionIR CreateRunnableFunction(ScopeAst scope, IFunction source)
     {
-        var function = new FunctionIR {Constants = new InstructionValue[source.ConstantCount], Allocations = new(), Pointers = new(), Instructions = new(), BasicBlocks = new()};
+        var function = new FunctionIR {Allocations = new(), Pointers = new(), Instructions = new(), BasicBlocks = new()};
         AddBasicBlock(function);
 
         EmitScope(function, scope, source.ReturnType, null, null);
@@ -299,13 +297,26 @@ public static class ProgramIRBuilder
         return string.Empty;
     }
 
+    public static void EmitConstant(DeclarationAst declaration, IScope scope)
+    {
+        var constant = EmitConstantIR(declaration.Value, scope);
+        lock (Program.Constants)
+        {
+            declaration.ConstantIndex = Program.Constants.Count;
+            Program.Constants.Add(constant);
+        }
+    }
+
+    public static InstructionValue GetConstant(int index)
+    {
+        return Program.Constants[index];
+    }
+
     public static void EmitGlobalVariable(DeclarationAst declaration, IScope scope)
     {
         if (declaration.Constant)
         {
-            declaration.ConstantIndex = Program.Constants.Count;
-            var constant = EmitConstantIR(declaration.Value, null, scope);
-            Program.Constants.Add(constant);
+            EmitConstant(declaration, scope);
         }
         else
         {
@@ -351,7 +362,7 @@ public static class ProgramIRBuilder
     {
         if (declaration.Value != null)
         {
-            globalVariable.InitialValue = EmitConstantIR(declaration.Value, null, scope, true);
+            globalVariable.InitialValue = EmitConstantIR(declaration.Value, scope, true);
         }
         else
         {
@@ -409,7 +420,7 @@ public static class ProgramIRBuilder
                 {
                     if (assignment.Value != null)
                     {
-                        constantStruct.Values[i] = EmitConstantIR(assignment.Value, null, scope, true);
+                        constantStruct.Values[i] = EmitConstantIR(assignment.Value, scope, true);
                     }
                     else if (assignment.Assignments != null)
                     {
@@ -462,7 +473,7 @@ public static class ProgramIRBuilder
                 return null;
             // Or initialize to default
             default:
-                return field.Value == null ? GetDefaultConstant(field.Type) : EmitConstantIR(field.Value, null, scope);
+                return field.Value == null ? GetDefaultConstant(field.Type) : EmitConstantIR(field.Value, scope);
         }
     }
 
@@ -630,7 +641,7 @@ public static class ProgramIRBuilder
     {
         if (declaration.Constant)
         {
-            function.Constants[declaration.ConstantIndex] = EmitConstantIR(declaration.Value, function, scope);
+            return;
         }
         else
         {
@@ -1951,7 +1962,7 @@ public static class ProgramIRBuilder
                         return GetConstantS64(structField.String.Length);
                     }
 
-                    var constantValue = structField.GlobalConstant ? Program.Constants[structField.ConstantIndex] : function.Constants[structField.ConstantIndex];
+                    var constantValue = GetConstant(structField.ConstantIndex);
                     return GetConstantS64(constantValue.ConstantString.Value.Length);
                 }
                 if (structField.RawConstantString)
@@ -1967,7 +1978,7 @@ public static class ProgramIRBuilder
                     }
                     else
                     {
-                        var constantValue = structField.GlobalConstant ? Program.Constants[structField.ConstantIndex] : function.Constants[structField.ConstantIndex];
+                        var constantValue = GetConstant(structField.ConstantIndex);
                         stringValue.ConstantString = constantValue.ConstantString;
                     }
                     return stringValue;
@@ -2077,7 +2088,7 @@ public static class ProgramIRBuilder
         return expressionValue;
     }
 
-    public static InstructionValue EmitConstantIR(IAst ast, FunctionIR function, IScope scope, bool allowFunctions = false)
+    public static InstructionValue EmitConstantIR(IAst ast, IScope scope, bool allowFunctions = false)
     {
         switch (ast)
         {
@@ -2100,12 +2111,12 @@ public static class ProgramIRBuilder
                     return GetConstantInteger(identifierAst.FunctionTypeIndex.Value);
                 }
 
-                var identifier = GetScopeIdentifier(scope, identifierAst.Name, out var global);
+                var identifier = GetScopeIdentifier(scope, identifierAst.Name, out _);
                 if (identifier is DeclarationAst declaration)
                 {
                     if (declaration.Constant)
                     {
-                        return global ? Program.Constants[declaration.ConstantIndex] : function.Constants[declaration.ConstantIndex];
+                        return GetConstant(declaration.ConstantIndex);
                     }
 
                     return null;
@@ -2121,6 +2132,38 @@ public static class ProgramIRBuilder
                         ValueType = InstructionValueType.Constant, Type = enumDef,
                         ConstantValue = new Constant {Integer = structField.ConstantValue}
                     };
+                }
+                if (structField.IsConstant)
+                {
+                    return GetConstantS64(structField.ConstantValue);
+                }
+                if (structField.ConstantStringLength)
+                {
+                    if (structField.String != null)
+                    {
+                        return GetConstantS64(structField.String.Length);
+                    }
+
+                    var constantValue = GetConstant(structField.ConstantIndex);
+                    return GetConstantS64(constantValue.ConstantString.Value.Length);
+                }
+                if (structField.RawConstantString)
+                {
+                    var stringValue = new InstructionValue
+                    {
+                        ValueType = InstructionValueType.Constant, Type = TypeTable.RawStringType, UseRawString = true
+                    };
+
+                    if (structField.String != null)
+                    {
+                        stringValue.ConstantString = new ConstantString { Value = structField.String };
+                    }
+                    else
+                    {
+                        var constantValue = GetConstant(structField.ConstantIndex);
+                        stringValue.ConstantString = constantValue.ConstantString;
+                    }
+                    return stringValue;
                 }
                 break;
             case UnaryAst unary:
@@ -2149,7 +2192,7 @@ public static class ProgramIRBuilder
             }
             case CastAst cast:
             {
-                var value = EmitConstantIR(cast.Value, function, scope);
+                var value = EmitConstantIR(cast.Value, scope);
                 var castValue = new InstructionValue { ValueType = InstructionValueType.Constant, Type = cast.TargetType };
 
                 switch (cast.TargetType?.TypeKind)
@@ -2365,7 +2408,7 @@ public static class ProgramIRBuilder
     {
         if (values.Value != null)
         {
-            return EmitConstantIR(values.Value, null, scope);
+            return EmitConstantIR(values.Value, scope);
         }
 
         if (values.Assignments != null)
@@ -2423,7 +2466,7 @@ public static class ProgramIRBuilder
         {
             if (declaration.Constant)
             {
-                var constantValue = global ? Program.Constants[declaration.ConstantIndex] : function.Constants[declaration.ConstantIndex];
+                var constantValue = GetConstant(declaration.ConstantIndex);
                 if (useRawString && constantValue.Type?.TypeKind == TypeKind.String)
                 {
                     return new InstructionValue
@@ -2826,9 +2869,6 @@ public static class ProgramIRBuilder
             }
 
             // Emit the function body and for returns, jump to the following basic block
-            var constants = function.Constants;
-            function.Constants = new InstructionValue[callFunction.ConstantCount];
-
             var returnBlock = new BasicBlock();
             if (callFunction.ReturnType == TypeTable.VoidType)
             {
@@ -2836,7 +2876,6 @@ public static class ProgramIRBuilder
                 AddBasicBlock(function, returnBlock);
 
                 function.PointerOffset = pointerOffset;
-                function.Constants = constants;
                 return null;
             }
 
@@ -2845,7 +2884,6 @@ public static class ProgramIRBuilder
             AddBasicBlock(function, returnBlock);
 
             function.PointerOffset = pointerOffset;
-            function.Constants = constants;
             return EmitLoad(function, callFunction.ReturnType, returnAllocation, callFunction.Body);
         }
 

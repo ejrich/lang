@@ -36,7 +36,6 @@ public interface IInterface : IAst
 
 public interface IFunction : IInterface
 {
-    int ConstantCount { get; set; }
     int FunctionIndex { get; set; }
     ScopeAst Body { get; set; }
     IntPtr MessagePointer { get; set; }
@@ -137,7 +136,6 @@ public class FunctionAst : IFunction, IType
     public string Name { get; set; }
     public int TypeIndex { get; set; }
     public TypeKind TypeKind { get; set; } = TypeKind.Function;
-    public int ConstantCount { get; set; }
     public int FunctionIndex { get; set; }
     public FunctionFlags Flags { get; set; }
     public uint Size { get; set; } // Will always be 0
@@ -208,7 +206,6 @@ public class StructFieldRefAst : IAst
     public uint Column { get; init; }
     public bool IsEnum { get; set; }
     public bool IsConstant { get; set; }
-    public bool GlobalConstant { get; set; }
     public string String { get; set; }
     public bool ConstantStringLength { get; set; }
     public bool RawConstantString { get; set; }
@@ -550,7 +547,6 @@ public class RunDirectiveFunction : IFunction
     public uint Line { get; init; }
     public uint Column { get; init; }
     public string Name { get; set; }
-    public int ConstantCount { get; set; }
     public int FunctionIndex { get; set; }
     public FunctionFlags Flags { get; set; }
     public IType ReturnType { get; set; }
@@ -610,7 +606,6 @@ public class OperatorOverloadAst : IFunction
     public uint Line { get; init; }
     public uint Column { get; init; }
     public string Name { get; set; }
-    public int ConstantCount { get; set; }
     public int FunctionIndex { get; set; }
     public FunctionFlags Flags { get; set; }
     public Operator Operator { get; set; }
