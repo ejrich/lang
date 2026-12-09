@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Concurrent;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -32,10 +31,8 @@ public struct CompilerMessage
 {
     [FieldOffset(0)] public MessageType Type;
     [FieldOffset(8)] public MessageValue Value;
-    [FieldOffset(24)] public bool WaitForNext;
 
-    public const int Size = 32;
-    public const int PublicSize = 24;
+    public const int Size = 24;
 }
 
 public static unsafe class Messages
@@ -154,263 +151,298 @@ public static unsafe class Messages
         public const int Size = 64;
     }
 
-    private static readonly ConcurrentQueue<CompilerMessage> MessageQueue = new();
+    private readonly struct QueuedMessage
+    {
+        public readonly MessageType Type;
+        public readonly object Ast;
+        public readonly string Name;
+        public readonly bool WaitForNext;
+
+        public QueuedMessage(MessageType type, object ast, string name, bool waitForNext)
+        {
+            Type = type;
+            Ast = ast;
+            Name = name;
+            WaitForNext = waitForNext;
+        }
+    }
+
+    private static readonly ConcurrentQueue<QueuedMessage> MessageQueue = new();
     private static readonly Semaphore MessageWaitMutex = new(0, int.MaxValue);
     private static readonly Semaphore MessageReceiveMutex = new(0, int.MaxValue);
 
     private static bool _completed;
     public static bool Intercepting;
 
-    public static void Submit(MessageType type)
+    public static void Submit(MessageType type) => Enqueue(type, null, null);
+
+    public static void Submit(MessageType type, string name) => Enqueue(type, null, name);
+
+    public static void Submit(MessageType type, IFunction function) => Enqueue(type, function, null);
+
+    public static void Submit(MessageType type, EnumAst enumAst) => Enqueue(type, enumAst, null);
+
+    public static void Submit(MessageType type, StructAst structAst) => Enqueue(type, structAst, null);
+
+    public static void Submit(MessageType type, UnionAst unionAst) => Enqueue(type, unionAst, null);
+
+    public static void Submit(MessageType type, InterfaceAst interfaceAst) => Enqueue(type, interfaceAst, null);
+
+    public static void Submit(MessageType type, DeclarationAst variable) => Enqueue(type, variable, null);
+
+    private static void Enqueue(MessageType type, object ast, string name)
     {
-        var message = new CompilerMessage { Type = type };
-        Submit(message);
-    }
+        if (ErrorReporter.Errors.Count > 0 || _completed) return;
 
-    public static void Submit(MessageType type, string name)
-    {
-        var message = new CompilerMessage { Type = type, Value = new() { Name = Allocator.MakeString(name) } };
-        Submit(message);
-    }
+        var waitForNext = Intercepting && ThreadPool.RunThreadId != Environment.CurrentManagedThreadId;
 
-    public static void Submit(MessageType type, IFunction function)
-    {
-        if (ErrorReporter.Errors.Any() || _completed) return;
-
-        IntPtr pointer;
-        Function functionMessage;
-        if (function.MessagePointer == IntPtr.Zero)
-        {
-            var handle = GCHandle.Alloc(function);
-            functionMessage = new()
-            {
-                Type = function is FunctionAst ? AstType.Function : AstType.OperatorOverload,
-                File = Marshal.PtrToStructure<String>(BuildSettings.FileNames[function.FileIndex]), Line = function.Line, Column = function.Column,
-                Name = Allocator.MakeString(function.Name), Source = GCHandle.ToIntPtr(handle)
-            };
-
-            function.MessagePointer = pointer = Allocator.Allocate(Function.Size);
-        }
-        else
-        {
-            pointer = function.MessagePointer;
-            functionMessage = Marshal.PtrToStructure<Function>(pointer);
-        }
-
-        if (function is FunctionAst functionAst)
-        {
-            var typeInfoPointer = TypeTable.TypeInfos[functionAst.TypeIndex];
-            if (typeInfoPointer != IntPtr.Zero)
-            {
-                var functionTypeInfo = Marshal.PtrToStructure<TypeTable.FunctionTypeInfo>(typeInfoPointer);
-                functionMessage.Flags = functionAst.Flags & FunctionFlags.PublicFlagsMask;
-                functionMessage.ReturnType = functionTypeInfo.ReturnType;
-                functionMessage.Arguments = functionTypeInfo.Arguments;
-                functionMessage.Attributes = functionTypeInfo.Attributes;
-            }
-        }
-        else if (type == MessageType.TypeCheckSuccessful && function is OperatorOverloadAst)
-        {
-            functionMessage.Flags = function.Flags & FunctionFlags.PublicFlagsMask;
-            functionMessage.ReturnType = TypeTable.TypeInfos[function.ReturnType.TypeIndex];
-            functionMessage.Arguments = TypeTable.MakeArguments(function.Arguments);
-        }
-
-        Marshal.StructureToPtr(functionMessage, pointer, false);
-        Submit(type, pointer);
-    }
-
-    public static void Submit(MessageType type, EnumAst enumAst)
-    {
-        if (ErrorReporter.Errors.Any() || _completed) return;
-
-        IntPtr pointer;
-        Enum enumMessage;
-        if (enumAst.MessagePointer == IntPtr.Zero)
-        {
-            var handle = GCHandle.Alloc(enumAst);
-            enumMessage = new()
-            {
-                Type = AstType.Enum, File = Marshal.PtrToStructure<String>(BuildSettings.FileNames[enumAst.FileIndex]),
-                Line = enumAst.Line, Column = enumAst.Column, Name = Allocator.MakeString(enumAst.Name), Source = GCHandle.ToIntPtr(handle)
-            };
-
-            enumAst.MessagePointer = pointer = Allocator.Allocate(Enum.Size);
-        }
-        else
-        {
-            pointer = enumAst.MessagePointer;
-            enumMessage = Marshal.PtrToStructure<Enum>(pointer);
-        }
-
-        var typeInfoPointer = TypeTable.TypeInfos[enumAst.TypeIndex];
-        if (typeInfoPointer != IntPtr.Zero)
-        {
-            var enumTypeInfo = Marshal.PtrToStructure<TypeTable.EnumTypeInfo>(typeInfoPointer);
-            enumMessage.BaseType = enumTypeInfo.BaseType;
-            enumMessage.Values = enumTypeInfo.Values;
-            enumMessage.Attributes = enumTypeInfo.Attributes;
-        }
-
-        Marshal.StructureToPtr(enumMessage, pointer, false);
-        Submit(type, pointer);
-    }
-
-    public static void Submit(MessageType type, StructAst structAst)
-    {
-        if (ErrorReporter.Errors.Any() || _completed) return;
-
-        IntPtr pointer;
-        Struct structMessage;
-        if (structAst.MessagePointer == IntPtr.Zero)
-        {
-            var handle = GCHandle.Alloc(structAst);
-            structMessage = new()
-            {
-                Type = AstType.Struct, File = Marshal.PtrToStructure<String>(BuildSettings.FileNames[structAst.FileIndex]),
-                Line = structAst.Line, Column = structAst.Column, Name = Allocator.MakeString(structAst.Name), Source = GCHandle.ToIntPtr(handle)
-            };
-
-            structAst.MessagePointer = pointer = Allocator.Allocate(Struct.Size);
-        }
-        else
-        {
-            pointer = structAst.MessagePointer;
-            structMessage = Marshal.PtrToStructure<Struct>(pointer);
-        }
-
-        var typeInfoPointer = TypeTable.TypeInfos[structAst.TypeIndex];
-        if (typeInfoPointer != IntPtr.Zero)
-        {
-            var structTypeInfo = Marshal.PtrToStructure<TypeTable.StructTypeInfo>(typeInfoPointer);
-            structMessage.Fields = structTypeInfo.Fields;
-            structMessage.Attributes = structTypeInfo.Attributes;
-        }
-
-        Marshal.StructureToPtr(structMessage, pointer, false);
-        Submit(type, pointer);
-    }
-
-    public static void Submit(MessageType type, UnionAst unionAst)
-    {
-        if (ErrorReporter.Errors.Any() || _completed) return;
-
-        IntPtr pointer;
-        Union unionMessage;
-        if (unionAst.MessagePointer == IntPtr.Zero)
-        {
-            var handle = GCHandle.Alloc(unionAst);
-            unionMessage = new()
-            {
-                Type = AstType.Union, File = Marshal.PtrToStructure<String>(BuildSettings.FileNames[unionAst.FileIndex]),
-                Line = unionAst.Line, Column = unionAst.Column, Name = Allocator.MakeString(unionAst.Name), Source = GCHandle.ToIntPtr(handle)
-            };
-
-            unionAst.MessagePointer = pointer = Allocator.Allocate(Union.Size);
-        }
-        else
-        {
-            pointer = unionAst.MessagePointer;
-            unionMessage = Marshal.PtrToStructure<Union>(pointer);
-        }
-
-        var typeInfoPointer = TypeTable.TypeInfos[unionAst.TypeIndex];
-        if (typeInfoPointer != IntPtr.Zero)
-        {
-            var unionTypeInfo = Marshal.PtrToStructure<TypeTable.UnionTypeInfo>(typeInfoPointer);
-            unionMessage.Fields = unionTypeInfo.Fields;
-        }
-
-        Marshal.StructureToPtr(unionMessage, pointer, false);
-        Submit(type, pointer);
-    }
-
-    public static void Submit(MessageType type, InterfaceAst interfaceAst)
-    {
-        if (ErrorReporter.Errors.Any() || _completed) return;
-
-        IntPtr pointer;
-        Interface interfaceMessage;
-        if (interfaceAst.MessagePointer == IntPtr.Zero)
-        {
-            var handle = GCHandle.Alloc(interfaceAst);
-            interfaceMessage = new()
-            {
-                Type = AstType.Interface, File = Marshal.PtrToStructure<String>(BuildSettings.FileNames[interfaceAst.FileIndex]),
-                Line = interfaceAst.Line, Column = interfaceAst.Column, Name = Allocator.MakeString(interfaceAst.Name), Source = GCHandle.ToIntPtr(handle)
-            };
-
-            interfaceAst.MessagePointer = pointer = Allocator.Allocate(Interface.Size);
-        }
-        else
-        {
-            pointer = interfaceAst.MessagePointer;
-            interfaceMessage = Marshal.PtrToStructure<Interface>(pointer);
-        }
-
-        var typeInfoPointer = TypeTable.TypeInfos[interfaceAst.TypeIndex];
-        if (typeInfoPointer != IntPtr.Zero)
-        {
-            var interfaceTypeInfo = Marshal.PtrToStructure<TypeTable.InterfaceTypeInfo>(typeInfoPointer);
-            interfaceMessage.ReturnType = interfaceTypeInfo.ReturnType;
-            interfaceMessage.Arguments = interfaceTypeInfo.Arguments;
-        }
-
-        Marshal.StructureToPtr(interfaceMessage, pointer, false);
-        Submit(type, pointer);
-    }
-
-    public static void Submit(MessageType type, DeclarationAst variable)
-    {
-        if (ErrorReporter.Errors.Any() || _completed) return;
-
-        IntPtr pointer;
-        GlobalVariable globalMessage;
-        if (variable.MessagePointer == IntPtr.Zero)
-        {
-            var handle = GCHandle.Alloc(variable);
-            globalMessage = new()
-            {
-                Type = AstType.GlobalVariable, File = Marshal.PtrToStructure<String>(BuildSettings.FileNames[variable.FileIndex]),
-                Line = variable.Line, Column = variable.Column, Name = Allocator.MakeString(variable.Name), Source = GCHandle.ToIntPtr(handle)
-            };
-
-            variable.MessagePointer = pointer = Allocator.Allocate(GlobalVariable.Size);
-        }
-        else
-        {
-            pointer = variable.MessagePointer;
-            globalMessage = Marshal.PtrToStructure<GlobalVariable>(pointer);
-        }
-
-        if (variable.Type != null)
-        {
-            globalMessage.VariableType = TypeTable.TypeInfos[variable.Type.TypeIndex];
-        }
-
-        Marshal.StructureToPtr(globalMessage, pointer, false);
-        Submit(type, pointer);
-    }
-
-    private static void Submit(MessageType type, IntPtr ast)
-    {
-        var message = new CompilerMessage { Type = type, Value = new() { Ast = ast } };
-        Submit(message);
-    }
-
-    private static void Submit(CompilerMessage message)
-    {
-        if (ErrorReporter.Errors.Any() || _completed) return;
-
-        message.WaitForNext = Intercepting && ThreadPool.RunThreadId != Environment.CurrentManagedThreadId;
-
-        MessageQueue.Enqueue(message);
+        MessageQueue.Enqueue(new QueuedMessage(type, ast, name, waitForNext));
         MessageWaitMutex.Release();
 
-        if (message.WaitForNext)
+        if (waitForNext)
         {
             MessageReceiveMutex.WaitOne();
         }
+    }
+
+    public static IntPtr GetOrCreatePointer(IFunction function)
+    {
+        return MaterializeFunction(MessageType.TypeCheckSuccessful, function);
+    }
+
+    private static CompilerMessage Materialize(in QueuedMessage queued)
+    {
+        if (queued.Name != null)
+        {
+            return new CompilerMessage { Type = queued.Type, Value = new() { Name = Allocator.MakeString(queued.Name) } };
+        }
+
+        if (queued.Ast == null)
+        {
+            return new CompilerMessage { Type = queued.Type };
+        }
+
+        var astPointer = queued.Ast switch
+        {
+            IFunction function => MaterializeFunction(queued.Type, function),
+            EnumAst enumAst => MaterializeEnum(queued.Type, enumAst),
+            StructAst structAst => MaterializeStruct(queued.Type, structAst),
+            UnionAst unionAst => MaterializeUnion(queued.Type, unionAst),
+            InterfaceAst interfaceAst => MaterializeInterface(queued.Type, interfaceAst),
+            DeclarationAst variable => MaterializeGlobalVariable(queued.Type, variable),
+            _ => IntPtr.Zero
+        };
+
+        return new CompilerMessage { Type = queued.Type, Value = new() { Ast = astPointer } };
+    }
+
+    private static IntPtr MaterializeFunction(MessageType type, IFunction function)
+    {
+        var pointer = function.MessagePointer;
+        if (pointer == IntPtr.Zero)
+        {
+            var handle = GCHandle.Alloc(function);
+            pointer = Allocator.Allocate(Function.Size);
+            *(Function*)pointer = new Function
+            {
+                Type = function is FunctionAst ? AstType.Function : AstType.OperatorOverload,
+                File = *(String*)BuildSettings.FileNames[function.FileIndex],
+                Line = function.Line,
+                Column = function.Column,
+                Name = Allocator.MakeString(function.Name),
+                Source = GCHandle.ToIntPtr(handle)
+            };
+            function.MessagePointer = pointer;
+        }
+
+        if (type != MessageType.ReadyToBeTypeChecked)
+        {
+            var msg = (Function*)pointer;
+            if (function is FunctionAst functionAst)
+            {
+                var typeInfoPointer = TypeTable.TypeInfos[functionAst.TypeIndex];
+                if (typeInfoPointer != IntPtr.Zero)
+                {
+                    var functionTypeInfo = (TypeTable.FunctionTypeInfo*)typeInfoPointer;
+                    msg->Flags = functionAst.Flags & FunctionFlags.PublicFlagsMask;
+                    msg->ReturnType = functionTypeInfo->ReturnType;
+                    msg->Arguments = functionTypeInfo->Arguments;
+                    msg->Attributes = functionTypeInfo->Attributes;
+                }
+            }
+            else if (type == MessageType.TypeCheckSuccessful && function is OperatorOverloadAst)
+            {
+                msg->Flags = function.Flags & FunctionFlags.PublicFlagsMask;
+                msg->ReturnType = TypeTable.TypeInfos[function.ReturnType.TypeIndex];
+                msg->Arguments = TypeTable.MakeArguments(function.Arguments);
+            }
+        }
+
+        return pointer;
+    }
+
+    private static IntPtr MaterializeEnum(MessageType type, EnumAst enumAst)
+    {
+        var pointer = enumAst.MessagePointer;
+        if (pointer == IntPtr.Zero)
+        {
+            var handle = GCHandle.Alloc(enumAst);
+            pointer = Allocator.Allocate(Enum.Size);
+            *(Enum*)pointer = new Enum
+            {
+                Type = AstType.Enum,
+                File = *(String*)BuildSettings.FileNames[enumAst.FileIndex],
+                Line = enumAst.Line,
+                Column = enumAst.Column,
+                Name = Allocator.MakeString(enumAst.Name),
+                Source = GCHandle.ToIntPtr(handle)
+            };
+            enumAst.MessagePointer = pointer;
+        }
+
+        if (type != MessageType.ReadyToBeTypeChecked)
+        {
+            var typeInfoPointer = TypeTable.TypeInfos[enumAst.TypeIndex];
+            if (typeInfoPointer != IntPtr.Zero)
+            {
+                var enumTypeInfo = (TypeTable.EnumTypeInfo*)typeInfoPointer;
+                var msg = (Enum*)pointer;
+                msg->BaseType = enumTypeInfo->BaseType;
+                msg->Values = enumTypeInfo->Values;
+                msg->Attributes = enumTypeInfo->Attributes;
+            }
+        }
+
+        return pointer;
+    }
+
+    private static IntPtr MaterializeStruct(MessageType type, StructAst structAst)
+    {
+        var pointer = structAst.MessagePointer;
+        if (pointer == IntPtr.Zero)
+        {
+            var handle = GCHandle.Alloc(structAst);
+            pointer = Allocator.Allocate(Struct.Size);
+            *(Struct*)pointer = new Struct
+            {
+                Type = AstType.Struct,
+                File = *(String*)BuildSettings.FileNames[structAst.FileIndex],
+                Line = structAst.Line,
+                Column = structAst.Column,
+                Name = Allocator.MakeString(structAst.Name),
+                Source = GCHandle.ToIntPtr(handle)
+            };
+            structAst.MessagePointer = pointer;
+        }
+
+        if (type != MessageType.ReadyToBeTypeChecked)
+        {
+            var typeInfoPointer = TypeTable.TypeInfos[structAst.TypeIndex];
+            if (typeInfoPointer != IntPtr.Zero)
+            {
+                var structTypeInfo = (TypeTable.StructTypeInfo*)typeInfoPointer;
+                var msg = (Struct*)pointer;
+                msg->Fields = structTypeInfo->Fields;
+                msg->Attributes = structTypeInfo->Attributes;
+            }
+        }
+
+        return pointer;
+    }
+
+    private static IntPtr MaterializeUnion(MessageType type, UnionAst unionAst)
+    {
+        var pointer = unionAst.MessagePointer;
+        if (pointer == IntPtr.Zero)
+        {
+            var handle = GCHandle.Alloc(unionAst);
+            pointer = Allocator.Allocate(Union.Size);
+            *(Union*)pointer = new Union
+            {
+                Type = AstType.Union,
+                File = *(String*)BuildSettings.FileNames[unionAst.FileIndex],
+                Line = unionAst.Line,
+                Column = unionAst.Column,
+                Name = Allocator.MakeString(unionAst.Name),
+                Source = GCHandle.ToIntPtr(handle)
+            };
+            unionAst.MessagePointer = pointer;
+        }
+
+        if (type != MessageType.ReadyToBeTypeChecked)
+        {
+            var typeInfoPointer = TypeTable.TypeInfos[unionAst.TypeIndex];
+            if (typeInfoPointer != IntPtr.Zero)
+            {
+                var unionTypeInfo = (TypeTable.UnionTypeInfo*)typeInfoPointer;
+                var msg = (Union*)pointer;
+                msg->Fields = unionTypeInfo->Fields;
+            }
+        }
+
+        return pointer;
+    }
+
+    private static IntPtr MaterializeInterface(MessageType type, InterfaceAst interfaceAst)
+    {
+        var pointer = interfaceAst.MessagePointer;
+        if (pointer == IntPtr.Zero)
+        {
+            var handle = GCHandle.Alloc(interfaceAst);
+            pointer = Allocator.Allocate(Interface.Size);
+            *(Interface*)pointer = new Interface
+            {
+                Type = AstType.Interface,
+                File = *(String*)BuildSettings.FileNames[interfaceAst.FileIndex],
+                Line = interfaceAst.Line,
+                Column = interfaceAst.Column,
+                Name = Allocator.MakeString(interfaceAst.Name),
+                Source = GCHandle.ToIntPtr(handle)
+            };
+            interfaceAst.MessagePointer = pointer;
+        }
+
+        if (type != MessageType.ReadyToBeTypeChecked)
+        {
+            var typeInfoPointer = TypeTable.TypeInfos[interfaceAst.TypeIndex];
+            if (typeInfoPointer != IntPtr.Zero)
+            {
+                var interfaceTypeInfo = (TypeTable.InterfaceTypeInfo*)typeInfoPointer;
+                var msg = (Interface*)pointer;
+                msg->ReturnType = interfaceTypeInfo->ReturnType;
+                msg->Arguments = interfaceTypeInfo->Arguments;
+            }
+        }
+
+        return pointer;
+    }
+
+    private static IntPtr MaterializeGlobalVariable(MessageType type, DeclarationAst variable)
+    {
+        var pointer = variable.MessagePointer;
+        if (pointer == IntPtr.Zero)
+        {
+            var handle = GCHandle.Alloc(variable);
+            pointer = Allocator.Allocate(GlobalVariable.Size);
+            *(GlobalVariable*)pointer = new GlobalVariable
+            {
+                Type = AstType.GlobalVariable,
+                File = *(String*)BuildSettings.FileNames[variable.FileIndex],
+                Line = variable.Line,
+                Column = variable.Column,
+                Name = Allocator.MakeString(variable.Name),
+                Source = GCHandle.ToIntPtr(handle)
+            };
+            variable.MessagePointer = pointer;
+        }
+
+        if (type != MessageType.ReadyToBeTypeChecked && variable.Type != null)
+        {
+            var msg = (GlobalVariable*)pointer;
+            msg->VariableType = TypeTable.TypeInfos[variable.Type.TypeIndex];
+        }
+
+        return pointer;
     }
 
     public static void CompleteAndWait()
@@ -445,13 +477,13 @@ public static unsafe class Messages
 
         MessageWaitMutex.WaitOne();
 
-        if (!MessageQueue.TryDequeue(out var message))
+        if (!MessageQueue.TryDequeue(out var queued))
         {
             return false;
         }
 
-        Buffer.MemoryCopy(&message, messagePointer.ToPointer(), CompilerMessage.PublicSize, CompilerMessage.PublicSize);
-        _waitingForNext = message.WaitForNext;
+        *(CompilerMessage*)messagePointer = Materialize(in queued);
+        _waitingForNext = queued.WaitForNext;
 
         return true;
     }

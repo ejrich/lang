@@ -418,7 +418,7 @@ public static unsafe class ProgramRunner
         if (!TypeChecker.GlobalScope.Functions.TryGetValue(functionName, out var functions)) return IntPtr.Zero;
 
         var functionDef = functions[0];
-        return functionDef.MessagePointer;
+        return Messages.GetOrCreatePointer(functionDef);
     }
 
     private static void InsertCode(IntPtr functionPointer, String code, int fileIndex, uint line, uint column)
