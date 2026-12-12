@@ -194,7 +194,7 @@ public static unsafe class Messages
 
     private static void Enqueue(MessageType type, object ast, string name)
     {
-        if (ErrorReporter.Errors.Count > 0 || Volatile.Read(ref _completed) != 0) return;
+        if ((type != MessageType.TypeCheckFailed && ErrorReporter.Errors.Count > 0) || Volatile.Read(ref _completed) != 0) return;
 
         var waitForNext = Intercepting && type != MessageType.IRGenerated && ThreadPool.RunThreadId != Environment.CurrentManagedThreadId;
 
@@ -269,7 +269,7 @@ public static unsafe class Messages
             var msg = (Function*)pointer;
             if (function is FunctionAst functionAst)
             {
-                var typeInfoPointer = TypeTable.TypeInfos[functionAst.TypeIndex];
+                var typeInfoPointer = TypeTable.GetTypeInfo(functionAst.TypeIndex);
                 if (typeInfoPointer != IntPtr.Zero)
                 {
                     var functionTypeInfo = (TypeTable.FunctionTypeInfo*)typeInfoPointer;
@@ -282,7 +282,7 @@ public static unsafe class Messages
             else if (type == MessageType.TypeCheckSuccessful && function is OperatorOverloadAst)
             {
                 msg->Flags = function.Flags & FunctionFlags.PublicFlagsMask;
-                msg->ReturnType = TypeTable.TypeInfos[function.ReturnType.TypeIndex];
+                msg->ReturnType = TypeTable.GetTypeInfo(function.ReturnType.TypeIndex);
                 msg->Arguments = TypeTable.MakeArguments(function.Arguments);
             }
         }
@@ -311,7 +311,7 @@ public static unsafe class Messages
 
         if (type != MessageType.ReadyToBeTypeChecked)
         {
-            var typeInfoPointer = TypeTable.TypeInfos[enumAst.TypeIndex];
+            var typeInfoPointer = TypeTable.GetTypeInfo(enumAst.TypeIndex);
             if (typeInfoPointer != IntPtr.Zero)
             {
                 var enumTypeInfo = (TypeTable.EnumTypeInfo*)typeInfoPointer;
@@ -346,7 +346,7 @@ public static unsafe class Messages
 
         if (type != MessageType.ReadyToBeTypeChecked)
         {
-            var typeInfoPointer = TypeTable.TypeInfos[structAst.TypeIndex];
+            var typeInfoPointer = TypeTable.GetTypeInfo(structAst.TypeIndex);
             if (typeInfoPointer != IntPtr.Zero)
             {
                 var structTypeInfo = (TypeTable.StructTypeInfo*)typeInfoPointer;
@@ -380,7 +380,7 @@ public static unsafe class Messages
 
         if (type != MessageType.ReadyToBeTypeChecked)
         {
-            var typeInfoPointer = TypeTable.TypeInfos[unionAst.TypeIndex];
+            var typeInfoPointer = TypeTable.GetTypeInfo(unionAst.TypeIndex);
             if (typeInfoPointer != IntPtr.Zero)
             {
                 var unionTypeInfo = (TypeTable.UnionTypeInfo*)typeInfoPointer;
@@ -413,7 +413,7 @@ public static unsafe class Messages
 
         if (type != MessageType.ReadyToBeTypeChecked)
         {
-            var typeInfoPointer = TypeTable.TypeInfos[interfaceAst.TypeIndex];
+            var typeInfoPointer = TypeTable.GetTypeInfo(interfaceAst.TypeIndex);
             if (typeInfoPointer != IntPtr.Zero)
             {
                 var interfaceTypeInfo = (TypeTable.InterfaceTypeInfo*)typeInfoPointer;
@@ -448,7 +448,7 @@ public static unsafe class Messages
         if (type != MessageType.ReadyToBeTypeChecked && variable.Type != null)
         {
             var msg = (GlobalVariable*)pointer;
-            msg->VariableType = TypeTable.TypeInfos[variable.Type.TypeIndex];
+            msg->VariableType = TypeTable.GetTypeInfo(variable.Type.TypeIndex);
         }
 
         return pointer;

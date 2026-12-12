@@ -32,7 +32,7 @@ public static class ThreadPool
     {
         if (!noThreads)
         {
-            var threadCount = Environment.ProcessorCount - 2;
+            var threadCount = Math.Max(1, Environment.ProcessorCount - 2);
             for (var i = 0; i < threadCount; i++)
             {
                 var workerThread = new Thread(ThreadWorker);

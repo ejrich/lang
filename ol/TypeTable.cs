@@ -15,9 +15,12 @@ public struct ArrayStruct
 public static unsafe class TypeTable
 {
     public static int Count;
+    public static int Version;
 
     public static List<IType> Types { get; } = new();
     public static List<IntPtr> TypeInfos { get; } = new();
+    private static readonly List<bool> TypeInfoReady = new();
+    private static readonly Queue<int> PendingTypeInfos = new();
 
     public static IType VoidType;
     public static IType BoolType;
@@ -45,6 +48,8 @@ public static unsafe class TypeTable
             type.TypeIndex = Count++;
             Types.Add(type);
             TypeInfos.Add(IntPtr.Zero);
+            TypeInfoReady.Add(false);
+            Version++;
         }
     }
 
@@ -68,7 +73,7 @@ public static unsafe class TypeTable
     }
 
     private const int PointerTypeInfoSize = 32;
-    [StructLayout(LayoutKind.Explicit, Size=TypeInfoSize)]
+    [StructLayout(LayoutKind.Explicit, Size=PointerTypeInfoSize)]
     public struct PointerTypeInfo
     {
         [FieldOffset(0)] public String Name;
@@ -192,6 +197,60 @@ public static unsafe class TypeTable
     {
         if (ErrorReporter.Errors.Count > 0) return;
 
+        lock (TypeInfos)
+        {
+            if (!TypeInfoReady[type.TypeIndex])
+            {
+                TypeInfoReady[type.TypeIndex] = true;
+                PendingTypeInfos.Enqueue(type.TypeIndex);
+                Version++;
+            }
+        }
+    }
+
+    public static IntPtr GetTypeInfo(int typeIndex)
+    {
+        lock (TypeInfos)
+        {
+            return GetTypeInfoLocked(typeIndex);
+        }
+    }
+
+    public static bool TryGetTypeTableSnapshot(ref int lastVersion, out IntPtr[] snapshot)
+    {
+        lock (TypeInfos)
+        {
+            if (lastVersion == Version)
+            {
+                snapshot = null;
+                return false;
+            }
+
+            while (PendingTypeInfos.TryDequeue(out var index))
+            {
+                if (TypeInfos[index] == IntPtr.Zero && TypeInfoReady[index])
+                {
+                    MaterializeTypeInfoLocked(Types[index]);
+                }
+            }
+
+            lastVersion = Version;
+            snapshot = TypeInfos.ToArray();
+            return true;
+        }
+    }
+
+    private static IntPtr GetTypeInfoLocked(int typeIndex)
+    {
+        var existing = TypeInfos[typeIndex];
+        if (existing != IntPtr.Zero) return existing;
+        if (!TypeInfoReady[typeIndex]) return IntPtr.Zero;
+
+        return MaterializeTypeInfoLocked(Types[typeIndex]);
+    }
+
+    private static IntPtr MaterializeTypeInfoLocked(IType type)
+    {
         var typeInfoPointer = IntPtr.Zero;
         var name = Allocator.MakeString(type.Name);
 
@@ -202,31 +261,32 @@ public static unsafe class TypeTable
             case TypeKind.Type:
             case TypeKind.Float:
                 typeInfoPointer = Allocator.Allocate(TypeInfoSize);
-                var typeInfo = new TypeInfo {Name = name, Type = type.TypeKind, Size = type.Size};
-                Marshal.StructureToPtr(typeInfo, typeInfoPointer, false);
+                TypeInfos[type.TypeIndex] = typeInfoPointer;
+                *(TypeInfo*)typeInfoPointer = new TypeInfo {Name = name, Type = type.TypeKind, Size = type.Size};
                 break;
             case TypeKind.Integer:
                 typeInfoPointer = Allocator.Allocate(IntegerTypeInfoSize);
+                TypeInfos[type.TypeIndex] = typeInfoPointer;
                 var integerType = (PrimitiveAst)type;
-                var integerTypeInfo = new IntegerTypeInfo {Name = name, Type = TypeKind.Integer, Size = type.Size, Signed = integerType.Signed};
-                Marshal.StructureToPtr(integerTypeInfo, typeInfoPointer, false);
+                *(IntegerTypeInfo*)typeInfoPointer = new IntegerTypeInfo {Name = name, Type = TypeKind.Integer, Size = type.Size, Signed = integerType.Signed};
                 break;
             case TypeKind.Pointer:
                 typeInfoPointer = Allocator.Allocate(PointerTypeInfoSize);
+                TypeInfos[type.TypeIndex] = typeInfoPointer;
                 var pointerType = (PointerType)type;
-                var pointerTypeInfo = new PointerTypeInfo {Name = name, Type = TypeKind.Pointer, Size = 8, PointerType = TypeInfos[pointerType.PointedType.TypeIndex]};
-                Marshal.StructureToPtr(pointerTypeInfo, typeInfoPointer, false);
+                *(PointerTypeInfo*)typeInfoPointer = new PointerTypeInfo {Name = name, Type = TypeKind.Pointer, Size = 8, PointerType = GetTypeInfoLocked(pointerType.PointedType.TypeIndex)};
                 break;
             case TypeKind.CArray:
                 typeInfoPointer = Allocator.Allocate(CArrayTypeInfoSize);
+                TypeInfos[type.TypeIndex] = typeInfoPointer;
                 var arrayType = (ArrayType)type;
-                var arrayTypeInfo = new CArrayTypeInfo {Name = name, Type = TypeKind.CArray, Size = type.Size, ElementType = TypeInfos[arrayType.ElementType.TypeIndex]};
-                Marshal.StructureToPtr(arrayTypeInfo, typeInfoPointer, false);
+                *(CArrayTypeInfo*)typeInfoPointer = new CArrayTypeInfo {Name = name, Type = TypeKind.CArray, Size = type.Size, ElementType = GetTypeInfoLocked(arrayType.ElementType.TypeIndex)};
                 break;
             case TypeKind.Enum:
                 typeInfoPointer = Allocator.Allocate(EnumTypeInfoSize);
+                TypeInfos[type.TypeIndex] = typeInfoPointer;
                 var enumType = (EnumAst)type;
-                var enumTypeInfo = new EnumTypeInfo {Name = name, Type = TypeKind.Enum, Size = type.Size, BaseType = TypeInfos[enumType.BaseType.TypeIndex]};
+                var enumTypeInfo = new EnumTypeInfo {Name = name, Type = TypeKind.Enum, Size = type.Size, BaseType = GetTypeInfoLocked(enumType.BaseType.TypeIndex)};
 
                 enumTypeInfo.Values.Length = enumType.Values.Count;
                 Span<EnumValue> enumValues = stackalloc EnumValue[enumType.Values.Count];
@@ -250,13 +310,14 @@ public static unsafe class TypeTable
                     enumTypeInfo.Attributes = MakeAttributes(enumType.Attributes);
                 }
 
-                Marshal.StructureToPtr(enumTypeInfo, typeInfoPointer, false);
+                *(EnumTypeInfo*)typeInfoPointer = enumTypeInfo;
                 break;
             case TypeKind.String:
             case TypeKind.Array:
             case TypeKind.Struct:
             case TypeKind.Any:
                 typeInfoPointer = Allocator.Allocate(StructTypeInfoSize);
+                TypeInfos[type.TypeIndex] = typeInfoPointer;
                 var structType = (StructAst)type;
                 var structTypeInfo = new StructTypeInfo {Name = name, Type = type.TypeKind, Size = type.Size};
 
@@ -268,7 +329,7 @@ public static unsafe class TypeTable
                     for (var i = 0; i < structType.Fields.Count; i++)
                     {
                         var field = structType.Fields[i];
-                        var typeField = new TypeField {Name = Allocator.MakeString(field.Name), Offset = field.Offset, TypeInfo = TypeInfos[field.Type.TypeIndex]};
+                        var typeField = new TypeField {Name = Allocator.MakeString(field.Name), Offset = field.Offset, TypeInfo = GetTypeInfoLocked(field.Type.TypeIndex)};
 
                         if (field.Attributes != null)
                         {
@@ -292,10 +353,11 @@ public static unsafe class TypeTable
                     structTypeInfo.Attributes = MakeAttributes(structType.Attributes);
                 }
 
-                Marshal.StructureToPtr(structTypeInfo, typeInfoPointer, false);
+                *(StructTypeInfo*)typeInfoPointer = structTypeInfo;
                 break;
             case TypeKind.Compound:
                 typeInfoPointer = Allocator.Allocate(CompoundTypeInfoSize);
+                TypeInfos[type.TypeIndex] = typeInfoPointer;
                 var compoundType = (CompoundType)type;
                 var compoundTypeInfo = new CompoundTypeInfo {Name = name, Type = TypeKind.Compound, Size = type.Size};
 
@@ -305,7 +367,7 @@ public static unsafe class TypeTable
                 for (var i = 0; i < types.Length; i++)
                 {
                     var subType = compoundType.Types[i];
-                    types[i] = TypeInfos[subType.TypeIndex];
+                    types[i] = GetTypeInfoLocked(subType.TypeIndex);
                 }
 
                 var typesArraySize = types.Length * sizeof(IntPtr);
@@ -316,10 +378,11 @@ public static unsafe class TypeTable
                 }
                 compoundTypeInfo.Types.Data = typesPointer;
 
-                Marshal.StructureToPtr(compoundTypeInfo, typeInfoPointer, false);
+                *(CompoundTypeInfo*)typeInfoPointer = compoundTypeInfo;
                 break;
             case TypeKind.Union:
                 typeInfoPointer = Allocator.Allocate(UnionTypeInfoSize);
+                TypeInfos[type.TypeIndex] = typeInfoPointer;
                 var union = (UnionAst)type;
                 var unionTypeInfo = new UnionTypeInfo {Name = name, Type = TypeKind.Union, Size = type.Size};
 
@@ -329,7 +392,7 @@ public static unsafe class TypeTable
                 for (var i = 0; i < unionFields.Length; i++)
                 {
                     var field = union.Fields[i];
-                    unionFields[i] = new UnionField {Name = Allocator.MakeString(field.Name), TypeInfo = TypeInfos[field.Type.TypeIndex]};
+                    unionFields[i] = new UnionField {Name = Allocator.MakeString(field.Name), TypeInfo = GetTypeInfoLocked(field.Type.TypeIndex)};
                 }
 
                 var unionFieldsArraySize = unionFields.Length * UnionFieldSize;
@@ -340,25 +403,27 @@ public static unsafe class TypeTable
                 }
                 unionTypeInfo.Fields.Data = unionFieldsPointer;
 
-                Marshal.StructureToPtr(unionTypeInfo, typeInfoPointer, false);
+                *(UnionTypeInfo*)typeInfoPointer = unionTypeInfo;
                 break;
             case TypeKind.Interface:
                 typeInfoPointer = Allocator.Allocate(InterfaceTypeInfoSize);
+                TypeInfos[type.TypeIndex] = typeInfoPointer;
                 var interfaceAst = (InterfaceAst)type;
-                var interfaceTypeInfo = new InterfaceTypeInfo {Name = name, Type = TypeKind.Interface, Size = 8, ReturnType = TypeInfos[interfaceAst.ReturnType.TypeIndex]};
+                var interfaceTypeInfo = new InterfaceTypeInfo {Name = name, Type = TypeKind.Interface, Size = 8, ReturnType = GetTypeInfoLocked(interfaceAst.ReturnType.TypeIndex)};
 
                 if (interfaceAst.Arguments.Count > 0)
                 {
                     interfaceTypeInfo.Arguments = MakeArguments(interfaceAst.Arguments);
                 }
 
-                Marshal.StructureToPtr(interfaceTypeInfo, typeInfoPointer, false);
+                *(InterfaceTypeInfo*)typeInfoPointer = interfaceTypeInfo;
                 break;
             case TypeKind.Function:
                 typeInfoPointer = Allocator.Allocate(FunctionTypeInfoSize);
+                TypeInfos[type.TypeIndex] = typeInfoPointer;
                 var function = (FunctionAst)type;
                 var functionTypeInfo = new FunctionTypeInfo {Name = name, Type = TypeKind.Function};
-                functionTypeInfo.ReturnType = TypeInfos[function.ReturnType.TypeIndex];
+                functionTypeInfo.ReturnType = GetTypeInfoLocked(function.ReturnType.TypeIndex);
 
                 if ((function.Flags & FunctionFlags.Varargs) != 0)
                 {
@@ -377,11 +442,11 @@ public static unsafe class TypeTable
                     functionTypeInfo.Attributes = MakeAttributes(function.Attributes);
                 }
 
-                Marshal.StructureToPtr(functionTypeInfo, typeInfoPointer, false);
+                *(FunctionTypeInfo*)typeInfoPointer = functionTypeInfo;
                 break;
         }
 
-        TypeInfos[type.TypeIndex] = typeInfoPointer;
+        return typeInfoPointer;
     }
 
     public static ArrayStruct MakeArguments(List<DeclarationAst> argumentAsts)
@@ -391,7 +456,7 @@ public static unsafe class TypeTable
         for (var i = 0; i < arguments.Length; i++)
         {
             var argument = argumentAsts[i];
-            arguments[i] = new ArgumentType {Name = Allocator.MakeString(argument.Name), TypeInfo = TypeInfos[argument.Type.TypeIndex]};
+            arguments[i] = new ArgumentType {Name = Allocator.MakeString(argument.Name), TypeInfo = GetTypeInfo(argument.Type.TypeIndex)};
         }
 
         var argumentTypesArraySize = arguments.Length * ArgumentTypeSize;

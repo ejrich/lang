@@ -39,7 +39,7 @@ public static unsafe class ProgramRunner
     private static readonly IntPtr EnvironmentVariablesPointer;
     #endif
 
-    private static int _typeCount;
+    private static int _typeTableVersion;
     private static int _typeTableIndex;
     private static IntPtr _typeTablePointer;
 
@@ -76,24 +76,16 @@ public static unsafe class ProgramRunner
 
     private static void UpdateTypeTable()
     {
-        lock (TypeTable.TypeInfos)
+        if (_typeTablePointer != IntPtr.Zero && TypeTable.TryGetTypeTableSnapshot(ref _typeTableVersion, out var typeInfosArray))
         {
-            if (_typeCount != TypeTable.Count && _typeTablePointer != IntPtr.Zero)
+            var arraySize = typeInfosArray.Length * sizeof(IntPtr);
+            var typeTableArrayPointer = Allocator.Allocate(arraySize);
+            fixed (IntPtr* pointer = &typeInfosArray[0])
             {
-                _typeCount = TypeTable.Count;
-
-                // Set the data pointer
-                var typeInfosArray = TypeTable.TypeInfos.ToArray();
-                var arraySize = _typeCount * sizeof(IntPtr);
-                var typeTableArrayPointer = Allocator.Allocate(arraySize);
-                fixed (IntPtr* pointer = &typeInfosArray[0])
-                {
-                    Buffer.MemoryCopy(pointer, typeTableArrayPointer.ToPointer(), arraySize, arraySize);
-                }
-
-                var typeTableArray = new ArrayStruct {Length = TypeTable.Count, Data = typeTableArrayPointer};
-                Marshal.StructureToPtr(typeTableArray, _typeTablePointer, false);
+                Buffer.MemoryCopy(pointer, typeTableArrayPointer.ToPointer(), arraySize, arraySize);
             }
+
+            *(ArrayStruct*)_typeTablePointer = new ArrayStruct {Length = typeInfosArray.Length, Data = typeTableArrayPointer};
         }
     }
 
@@ -1732,7 +1724,7 @@ public static unsafe class ProgramRunner
             case InstructionValueType.Null:
                 return new Register {Pointer = IntPtr.Zero};
             case InstructionValueType.TypeInfo:
-                var typeInfoPointer = TypeTable.TypeInfos[value.ValueIndex];
+                var typeInfoPointer = TypeTable.GetTypeInfo(value.ValueIndex);
                 return new Register {Pointer = typeInfoPointer};
             case InstructionValueType.Function:
                 var functionDef = Program.Functions[value.ValueIndex];

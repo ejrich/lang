@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -33,7 +34,32 @@ public static class BuildSettings
     public static HashSet<string> ResourceFiles { get; } = new();
     public static Dictionary<string, InputVariable> InputVariables { get; } = new();
 
+    private static readonly ConcurrentDictionary<string, int> FileIndices = new();
+
     public static string FileName(int index) => GetFileName(BuildSettings.Files[index]);
+
+    public static bool TryAddFile(string file, out int fileIndex)
+    {
+        if (FileIndices.TryGetValue(file, out fileIndex))
+        {
+            return false;
+        }
+
+        lock (Files)
+        {
+            if (FileIndices.TryGetValue(file, out fileIndex))
+            {
+                return false;
+            }
+
+            fileIndex = Files.Count;
+            Files.Add(file);
+            FileNames.Add(Allocator.MakeString(GetFileName(file), false));
+            TypeChecker.PrivateScopes.Add(null);
+            FileIndices[file] = fileIndex;
+            return true;
+        }
+    }
 
     public static int AddFile(string file)
     {
@@ -43,6 +69,7 @@ public static class BuildSettings
             Files.Add(file);
             FileNames.Add(Allocator.MakeString(GetFileName(file), false));
             TypeChecker.PrivateScopes.Add(null);
+            FileIndices[file] = fileIndex;
             return fileIndex;
         }
     }

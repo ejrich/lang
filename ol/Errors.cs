@@ -61,12 +61,18 @@ public static class ErrorReporter
 
     private static void Report(Error error)
     {
-        if (!Errors.Any())
+        bool firstError;
+        lock (Errors)
+        {
+            firstError = Errors.Count == 0;
+            Errors.Add(error);
+        }
+
+        if (firstError)
         {
             Messages.Submit(MessageType.TypeCheckFailed);
             Messages.Completed();
         }
-        Errors.Add(error);
     }
 
     public static void ListErrorsAndExit(int errorCode)

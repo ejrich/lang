@@ -1,9 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
 
 namespace ol;
 
@@ -14,15 +14,14 @@ public class MemoryBlock
     public int Size;
 }
 
-public static class Allocator
+public static unsafe class Allocator
 {
     private const int BlockSize = 50000;
 
-    private static readonly List<MemoryBlock> _memoryBlocks = new();
-    private static readonly List<IntPtr> _openPointers = new();
+    private static readonly ConcurrentBag<IntPtr> _openPointers = new();
 
-    private static readonly List<int> _stackRequestingThreadIds = new();
-    private static readonly List<List<MemoryBlock>> _stackBlocks = new();
+    [ThreadStatic] private static List<MemoryBlock> _threadMemoryBlocks;
+    [ThreadStatic] private static List<MemoryBlock> _threadStackBlocks;
 
     public static IntPtr Allocate(uint size)
     {
@@ -43,27 +42,16 @@ public static class Allocator
             return pointer;
         }
 
-        var (blockPointer, _, _) = FindMemoryBlock(size, _memoryBlocks);
+        var blocks = _threadMemoryBlocks ??= new List<MemoryBlock>();
+        var (blockPointer, _, _) = FindMemoryBlock(size, blocks);
 
         return blockPointer;
     }
 
     public static (IntPtr, int, MemoryBlock) StackAllocate(int size)
     {
-        var threadId = Environment.CurrentManagedThreadId;
-        for (var i = 0; i < _stackRequestingThreadIds.Count; i++)
-        {
-            if (_stackRequestingThreadIds[i] == threadId)
-            {
-                return StackAllocate(size, _stackBlocks[i]);
-            }
-        }
-
-        var threadStackBlocks = new List<MemoryBlock>();
-        _stackRequestingThreadIds.Add(threadId);
-        _stackBlocks.Add(threadStackBlocks);
-
-        return StackAllocate(size, threadStackBlocks);
+        var blocks = _threadStackBlocks ??= new List<MemoryBlock>();
+        return StackAllocate(size, blocks);
     }
 
     private static (IntPtr, int, MemoryBlock) StackAllocate(int size, List<MemoryBlock> blocks)
@@ -85,34 +73,26 @@ public static class Allocator
 
     private static (IntPtr, int, MemoryBlock) FindMemoryBlock(int size, List<MemoryBlock> blocks)
     {
-        lock (blocks)
+        // Search for a memory block with open space
+        for (var i = 0; i < blocks.Count; i++)
         {
-            // Search for a memory block with open space
-            for (var i = 0; i < blocks.Count; i++)
+            var block = blocks[i];
+            var cursor = block.Cursor;
+            if (size <= block.Size - cursor)
             {
-                var block = blocks[i];
-                while (true)
-                {
-                    var cursor = block.Cursor;
-                    if (size > block.Size - cursor) break;
-
-                    if (Interlocked.CompareExchange(ref block.Cursor, cursor + size, cursor) == cursor)
-                    {
-                        var pointer = block.Pointer + cursor;
-                        return (pointer, cursor, block);
-                    }
-                }
+                block.Cursor = cursor + size;
+                return (block.Pointer + cursor, cursor, block);
             }
-
-            // Allocate a new block if necessary
-            var blockPointer = Marshal.AllocHGlobal(BlockSize);
-            _openPointers.Add(blockPointer);
-
-            var memoryBlock = new MemoryBlock {Pointer = blockPointer, Cursor = size, Size = BlockSize};
-            blocks.Add(memoryBlock);
-
-            return (blockPointer, 0, memoryBlock);
         }
+
+        // Allocate a new block if necessary
+        var blockPointer = Marshal.AllocHGlobal(BlockSize);
+        _openPointers.Add(blockPointer);
+
+        var memoryBlock = new MemoryBlock {Pointer = blockPointer, Cursor = size, Size = BlockSize};
+        blocks.Add(memoryBlock);
+
+        return (blockPointer, 0, memoryBlock);
     }
 
     public static void Free()
@@ -139,8 +119,7 @@ public static class Allocator
         }
 
         var stringPointer = Allocate(StringLength);
-        var stringStruct = new String {Length = value.Length, Data = s};
-        Marshal.StructureToPtr(stringStruct, stringPointer, false);
+        *(String*)stringPointer = new String {Length = value.Length, Data = s};
 
         return stringPointer;
     }
@@ -167,8 +146,7 @@ public static class Allocator
         }
 
         var stringPointer = Allocate(StringLength);
-        var stringStruct = new String {Length = value.Value.Length, Data = value.RawPointer};
-        Marshal.StructureToPtr(stringStruct, stringPointer, false);
+        *(String*)stringPointer = new String {Length = value.Value.Length, Data = value.RawPointer};
 
         return value.Pointer = stringPointer;
     }

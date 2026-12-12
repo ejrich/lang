@@ -162,16 +162,10 @@ public static class Parser
 
     private static void QueueFileIfNotExists(string file)
     {
-        for (var i = 0; i < BuildSettings.Files.Count; i++)
+        if (BuildSettings.TryAddFile(file, out var fileIndex))
         {
-            if (BuildSettings.Files[i] == file)
-            {
-                return;
-            }
+            ThreadPool.QueueWork(ThreadPool.ParseQueue, ParseFile, new ParseData {File = file, FileIndex = fileIndex});
         }
-
-        var fileIndex = BuildSettings.AddFile(file);
-        ThreadPool.QueueWork(ThreadPool.ParseQueue, ParseFile, new ParseData {File = file, FileIndex = fileIndex});
     }
 
     private class ParseData
