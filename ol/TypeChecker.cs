@@ -147,6 +147,7 @@ public static class TypeChecker
             }
         }
 
+        ThreadPool.CompleteWork(ThreadPool.IRQueue);
         Messages.Submit(MessageType.ReadyForCodeGeneration);
         _generatedCodeWriter?.Close();
     }

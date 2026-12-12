@@ -196,7 +196,7 @@ public static unsafe class Messages
     {
         if (ErrorReporter.Errors.Count > 0 || Volatile.Read(ref _completed) != 0) return;
 
-        var waitForNext = Intercepting && ThreadPool.RunThreadId != Environment.CurrentManagedThreadId;
+        var waitForNext = Intercepting && type != MessageType.IRGenerated && ThreadPool.RunThreadId != Environment.CurrentManagedThreadId;
 
         MessageQueue.Enqueue(new QueuedMessage(type, ast, name, waitForNext));
         if (Intercepting)
