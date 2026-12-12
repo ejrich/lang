@@ -168,11 +168,12 @@ public static unsafe class Messages
     }
 
     private static readonly ConcurrentQueue<QueuedMessage> MessageQueue = new();
-    private static readonly Semaphore MessageWaitMutex = new(0, int.MaxValue);
+    private static readonly ManualResetEventSlim MessageAvailableEvent = new(false);
     private static readonly Semaphore MessageReceiveMutex = new(0, int.MaxValue);
     private static readonly ManualResetEventSlim InterceptingDoneEvent = new(true);
 
     private static int _completed;
+    private static int _consumerWaiting;
     public static volatile bool Intercepting;
 
     public static void Submit(MessageType type) => Enqueue(type, null, null);
@@ -198,7 +199,14 @@ public static unsafe class Messages
         var waitForNext = Intercepting && ThreadPool.RunThreadId != Environment.CurrentManagedThreadId;
 
         MessageQueue.Enqueue(new QueuedMessage(type, ast, name, waitForNext));
-        MessageWaitMutex.Release();
+        if (Intercepting)
+        {
+            Thread.MemoryBarrier();
+            if (Volatile.Read(ref _consumerWaiting) != 0)
+            {
+                MessageAvailableEvent.Set();
+            }
+        }
 
         if (waitForNext)
         {
@@ -488,7 +496,7 @@ public static unsafe class Messages
     {
         if (Interlocked.Exchange(ref _completed, 1) == 0)
         {
-            MessageWaitMutex.Release();
+            MessageAvailableEvent.Set();
         }
     }
 
@@ -497,7 +505,9 @@ public static unsafe class Messages
     {
         if (_waitingForNext)
         {
-            try {
+            _waitingForNext = false;
+            try
+            {
                 MessageReceiveMutex.Release();
             }
             catch (SemaphoreFullException e)
@@ -510,11 +520,39 @@ public static unsafe class Messages
             }
         }
 
-        MessageWaitMutex.WaitOne();
-
-        if (!MessageQueue.TryDequeue(out var queued))
+        QueuedMessage queued;
+        while (!MessageQueue.TryDequeue(out queued))
         {
-            return false;
+            if (Volatile.Read(ref _completed) != 0)
+            {
+                if (MessageQueue.TryDequeue(out queued))
+                {
+                    break;
+                }
+                return false;
+            }
+
+            MessageAvailableEvent.Reset();
+            Interlocked.Exchange(ref _consumerWaiting, 1);
+
+            if (MessageQueue.TryDequeue(out queued))
+            {
+                Interlocked.Exchange(ref _consumerWaiting, 0);
+                break;
+            }
+
+            if (Volatile.Read(ref _completed) != 0)
+            {
+                Interlocked.Exchange(ref _consumerWaiting, 0);
+                if (MessageQueue.TryDequeue(out queued))
+                {
+                    break;
+                }
+                return false;
+            }
+
+            MessageAvailableEvent.Wait();
+            Interlocked.Exchange(ref _consumerWaiting, 0);
         }
 
         *(CompilerMessage*)messagePointer = Materialize(in queued);
