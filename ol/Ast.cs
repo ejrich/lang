@@ -653,7 +653,7 @@ public class AssemblyAst : IAst
     public Dictionary<string, AssemblyInputAst> InRegisters { get; set; }
     public List<AssemblyInputAst> OutValues { get; set; }
     public bool FindStagingInputRegister { get; set; }
-    public Byte[] AssemblyBytes { get; set; }
+    public IntPtr CompiledStub { get; set; }
 }
 
 public class AssemblyInputAst : IAst

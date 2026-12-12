@@ -4,9 +4,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -35,6 +35,9 @@ public static unsafe class ProgramRunner
 
     private static readonly Dictionary<string, IntPtr> LibraryPointers = new();
     private static readonly Dictionary<string, Dictionary<string, IntPtr>> LibraryFunctionPointers = new();
+    private static readonly Dictionary<IntPtr, FunctionIR> ManagedFunctionPointers = new();
+    private static readonly Dictionary<ulong, NativeCallThunk> NativeCallThunks = new();
+    private static readonly Dictionary<string, NativeCallThunk> LargeNativeCallThunks = new();
     private static readonly List<IntPtr> Globals = new();
     #if _LINUX
     private static readonly IntPtr EnvironmentVariablesPointer;
@@ -44,8 +47,10 @@ public static unsafe class ProgramRunner
     private static int _typeTableIndex;
     private static IntPtr _typeTablePointer;
 
-    private static int _assemblyDataLength;
-    private static IntPtr _assemblyDataPointer;
+    private const int AssemblyPageSize = 65536;
+    private static IntPtr _assemblyPagePointer;
+    private static int _assemblyPageCursor;
+    private static int _assemblyPageSize;
 
 
     static ProgramRunner()
@@ -487,6 +492,7 @@ public static unsafe class ProgramRunner
         return ExecuteFunction(function, ReadOnlySpan<Register>.Empty);
     }
 
+    [SkipLocalsInit]
     private static Register ExecuteFunction(FunctionIR function, ReadOnlySpan<Register> arguments)
     {
         if (function.Source != null && !function.Written)
@@ -525,8 +531,14 @@ public static unsafe class ProgramRunner
         Span<long> syscallArgs = stackalloc long[6];
         #endif
 
-        var (stackPointer, stackCursor, stackBlock) = Allocator.StackAllocate((int)function.StackSize);
-        var additionalBlocks = new List<(MemoryBlock block, int cursor)>();
+        IntPtr stackPointer = IntPtr.Zero;
+        int stackCursor = 0;
+        MemoryBlock stackBlock = null;
+        if (function.StackSize > 0)
+        {
+            (stackPointer, stackCursor, stackBlock) = Allocator.StackAllocate((int)function.StackSize);
+        }
+        List<(MemoryBlock block, int cursor)> additionalBlocks = null;
         int fileIndex = 0; uint line = 0, column = 0;
 
         while (true)
@@ -553,12 +565,18 @@ public static unsafe class ProgramRunner
                 case InstructionType.Return:
                 {
                     var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    stackBlock.Cursor = stackCursor;
-                    foreach (var (block, cursor) in additionalBlocks)
+                    if (stackBlock != null)
                     {
-                        if (block.Cursor > cursor)
+                        stackBlock.Cursor = stackCursor;
+                    }
+                    if (additionalBlocks != null)
+                    {
+                        foreach (var (block, cursor) in additionalBlocks)
                         {
-                            block.Cursor = cursor;
+                            if (block.Cursor > cursor)
+                            {
+                                block.Cursor = cursor;
+                            }
                         }
                     }
                     function.Executing = false;
@@ -566,12 +584,18 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.ReturnVoid:
                 {
-                    stackBlock.Cursor = stackCursor;
-                    foreach (var (block, cursor) in additionalBlocks)
+                    if (stackBlock != null)
                     {
-                        if (block.Cursor > cursor)
+                        stackBlock.Cursor = stackCursor;
+                    }
+                    if (additionalBlocks != null)
+                    {
+                        foreach (var (block, cursor) in additionalBlocks)
                         {
-                            block.Cursor = cursor;
+                            if (block.Cursor > cursor)
+                            {
+                                block.Cursor = cursor;
+                            }
                         }
                     }
                     function.Executing = false;
@@ -754,161 +778,7 @@ public static unsafe class ProgramRunner
                 case InstructionType.InlineAssembly:
                 {
                     var assembly = (AssemblyAst)instruction.Source;
-
-                    var estimatedBytes = assembly.InRegisters.Count * 10 + assembly.Instructions.Count * 3 + assembly.OutValues.Count * 10;
-                    var assemblyCode = new List<byte>(estimatedBytes);
-                    var movDefs = Assembly.GetInstructions("mov");
-                    var mov = movDefs[0];
-
-                    // Declare the inputs and write the assembly instructions
-                    RegisterDefinition stagingRegister = null;
-                    if (assembly.FindStagingInputRegister)
-                    {
-                        foreach (var (_, definition) in Assembly.Registers)
-                        {
-                            if (definition.Type != RegisterType.General)
-                            {
-                                break;
-                            }
-                            if (definition.Size != 8 || (definition.Offset == 4 && definition.RexMode == RegisterRexMode.None))
-                            {
-                                continue;
-                            }
-                            var inInputs = false;
-                            foreach (var (_, input) in assembly.InRegisters)
-                            {
-                                if (SamePhysicalRegister(input.RegisterDefinition, definition))
-                                {
-                                    inInputs = true;
-                                    break;
-                                }
-                            }
-                            if (!inInputs)
-                            {
-                                stagingRegister = definition;
-                                break;
-                            }
-                        }
-                        Debug.Assert(stagingRegister != null, "Unable to set staging register for capturing inputs");
-                    }
-
-                    var i = 0;
-                    foreach (var (_, input) in assembly.InRegisters)
-                    {
-                        var inputValue = instruction.Value1.Values[i++];
-                        var value = GetValue(inputValue, registers, stackPointer, function, arguments);
-                        if (input.RegisterDefinition.Type == RegisterType.General)
-                        {
-                            WriteAssemblyInstruction(mov, input.RegisterDefinition, null, assemblyCode, null, value.ULong);
-                        }
-                        else
-                        {
-                            WriteAssemblyInstruction(mov, stagingRegister, null, assemblyCode, null, value.ULong);
-                            WriteAssemblyInstruction(Assembly.GetInstructions("movq")[0], input.RegisterDefinition, stagingRegister, assemblyCode);
-                        }
-                    }
-
-                    if (assembly.AssemblyBytes == null)
-                    {
-                        var bodyAssembly = new List<byte>(assembly.Instructions.Count * 3);
-                        foreach (var instr in assembly.Instructions)
-                        {
-                            WriteAssemblyInstruction(instr, bodyAssembly);
-                        }
-                        assembly.AssemblyBytes = bodyAssembly.ToArray();
-                    }
-                    assemblyCode.AddRange(assembly.AssemblyBytes);
-
-                    // Capture the output registers if necessary
-                    if (assembly.OutValues.Count > 0)
-                    {
-                        stagingRegister = null;
-                        foreach (var (_, definition) in Assembly.Registers)
-                        {
-                            if (definition.Type != RegisterType.General)
-                            {
-                                break;
-                            }
-                            if (definition.Size != 8 || (definition.Offset == 4 && definition.RexMode == RegisterRexMode.None))
-                            {
-                                continue;
-                            }
-                            var inOutputs = false;
-                            foreach (var output in assembly.OutValues)
-                            {
-                                if (SamePhysicalRegister(output.RegisterDefinition, definition))
-                                {
-                                    inOutputs = true;
-                                    break;
-                                }
-                            }
-                            if (!inOutputs)
-                            {
-                                stagingRegister = definition;
-                                break;
-                            }
-                        }
-                        Debug.Assert(stagingRegister != null, "Unable to set staging register for capturing outputs");
-
-                        i = 0;
-                        foreach (var output in assembly.OutValues)
-                        {
-                            var outputValue = instruction.Value2.Values[i++];
-                            var value = GetValue(outputValue, registers, stackPointer, function, arguments);
-
-                            WriteAssemblyInstruction(mov, stagingRegister, null, assemblyCode, null, value.ULong);
-                            if (outputValue.Type.TypeKind == TypeKind.Float)
-                            {
-                                if (outputValue.Type.Size == 4)
-                                {
-                                    WriteAssemblyInstruction(Assembly.GetInstructions("movss")[0], stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
-                                }
-                                else
-                                {
-                                    WriteAssemblyInstruction(Assembly.GetInstructions("movsd")[0], stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
-                                }
-                            }
-                            else
-                            {
-                                var movStore = output.RegisterDefinition.Size switch
-                                {
-                                    1 => movDefs[7],
-                                    2 => movDefs[5],
-                                    4 => movDefs[3],
-                                    _ => movDefs[1]
-                                };
-                                WriteAssemblyInstruction(movStore, stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
-                            }
-                        }
-                    }
-
-                    // Add ret instruction
-                    assemblyCode.Add(0xC3);
-
-                    var assemblyBytes = assemblyCode.ToArray();
-
-                    if (assemblyBytes.Length > _assemblyDataLength)
-                    {
-                        if (_assemblyDataPointer != IntPtr.Zero)
-                        {
-                            #if _LINUX
-                            munmap(_assemblyDataPointer, _assemblyDataLength);
-                            #elif _WINDOWS
-                            VirtualFree(_assemblyDataPointer, 0, 0x8000);
-                            #endif
-                        }
-                        #if _LINUX
-                        _assemblyDataPointer = mmap(IntPtr.Zero, assemblyBytes.Length, 0x7, 0x4022, 0, 0);
-                        #elif _WINDOWS
-                        _assemblyDataPointer = VirtualAlloc(IntPtr.Zero, assemblyBytes.Length, 0x3000, 0x40);
-                        #endif
-                        _assemblyDataLength = assemblyBytes.Length;
-                    }
-
-                    Marshal.Copy(assemblyBytes, 0, _assemblyDataPointer, assemblyBytes.Length);
-
-                    var inlineAssembly = Marshal.GetDelegateForFunctionPointer<VoidMethod>(_assemblyDataPointer);
-                    inlineAssembly();
+                    ExecuteInlineAssembly(assembly, instruction, registers, stackPointer, function, arguments);
                     break;
                 }
                 case InstructionType.IntegerExtend:
@@ -1225,6 +1095,7 @@ public static unsafe class ProgramRunner
 
                     if (arrayBlock != stackBlock)
                     {
+                        additionalBlocks ??= new List<(MemoryBlock block, int cursor)>();
                         var add = true;
                         foreach (var (block, _) in additionalBlocks)
                         {
@@ -1772,6 +1643,7 @@ public static unsafe class ProgramRunner
         return register;
     }
 
+    [SkipLocalsInit]
     private static Register MakeCall(FunctionIR callingFunction, InstructionValue[] arguments, ReadOnlySpan<Register> registers, IntPtr stackPointer, FunctionIR function, ReadOnlySpan<Register> functionArgs, int externIndex, int fileIndex, uint line, uint column)
     {
         if ((callingFunction.Source.Flags & FunctionFlags.Extern) != 0)
@@ -1981,150 +1853,464 @@ public static unsafe class ProgramRunner
         }
     }
 
-    private static Register MakeCallToFunctionPointer(IntPtr functionPointer, IType returnedType, InstructionValue[] arguments, ReadOnlySpan<Register> registers, IntPtr stackPointer, FunctionIR function, ReadOnlySpan<Register> functionArgs)
+    private enum CallTypeKind : byte
     {
-        var returnType = GetType(returnedType);
-        var dynamicMethod = new DynamicMethod("FunctionPtrCall", returnType, Array.Empty<Type>());
-        var ilGenerator = dynamicMethod.GetILGenerator();
+        Void = 0,
+        Bool = 1,
+        Byte = 2,
+        UShort = 3,
+        UInt = 4,
+        ULong = 5,
+        Float = 6,
+        Double = 7,
+        IntPtr = 8
+    }
 
-        var argumentTypes = new Type[arguments.Length];
-        for (var i = 0; i < arguments.Length; i++)
-        {
-            var argument = arguments[i];
-            var value = GetValue(argument, registers, stackPointer, function, functionArgs);
+    private delegate Register NativeCallThunk(IntPtr functionPointer, Register* args);
 
-            switch (argument.Type.TypeKind)
-            {
-                case TypeKind.Boolean:
-                    argumentTypes[i] = typeof(bool);
-                    ilGenerator.Emit(value.Bool ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
-                    break;
-                case TypeKind.Integer:
-                case TypeKind.Enum:
-                case TypeKind.Type:
-                    switch (argument.Type.Size)
-                    {
-                        case 1:
-                            argumentTypes[i] = typeof(byte);
-                            ilGenerator.Emit(OpCodes.Ldc_I4, value.Byte);
-                            break;
-                        case 2:
-                            argumentTypes[i] = typeof(ushort);
-                            ilGenerator.Emit(OpCodes.Ldc_I4, value.Short);
-                            break;
-                        case 8:
-                            argumentTypes[i] = typeof(ulong);
-                            ilGenerator.Emit(OpCodes.Ldc_I8, value.Long);
-                            break;
-                        default:
-                            argumentTypes[i] = typeof(uint);
-                            ilGenerator.Emit(OpCodes.Ldc_I4, value.Integer);
-                            break;
-                    }
-                    break;
-                case TypeKind.Float:
-                    if (argument.Type.Size == 4)
-                    {
-                        argumentTypes[i] = typeof(float);
-                        ilGenerator.Emit(OpCodes.Ldc_R4, value.Float);
-                    }
-                    else
-                    {
-                        argumentTypes[i] = typeof(double);
-                        ilGenerator.Emit(OpCodes.Ldc_R8, value.Double);
-                    }
-                    break;
-                default:
-                    argumentTypes[i] = typeof(ulong);
-                    ilGenerator.Emit(OpCodes.Ldc_I8, value.Long);
-                    break;
-            }
-        }
-
-        ilGenerator.Emit(OpCodes.Ldc_I8, functionPointer.ToInt64());
-        ilGenerator.EmitCalli(OpCodes.Calli, CallingConvention.Cdecl, returnType, argumentTypes);
-        ilGenerator.Emit(OpCodes.Ret);
-
-        var returnRegister = new Register();
-        switch (returnedType.TypeKind)
+    private static CallTypeKind GetCallTypeKind(IType type)
+    {
+        switch (type?.TypeKind)
         {
             case TypeKind.Void:
-            {
-                var func = dynamicMethod.CreateDelegate<VoidMethod>();
-                func();
-                break;
-            }
+                return CallTypeKind.Void;
             case TypeKind.Boolean:
-            {
-                var func = dynamicMethod.CreateDelegate<BoolMethod>();
-                returnRegister.Bool = func();
-                break;
-            }
+                return CallTypeKind.Bool;
             case TypeKind.Integer:
             case TypeKind.Enum:
             case TypeKind.Type:
-                switch (returnedType.Size)
+                return type.Size switch
                 {
-                    case 1:
-                    {
-                        var func = dynamicMethod.CreateDelegate<ByteMethod>();
-                        returnRegister.Byte = func();
-                        break;
-                    }
-                    case 2:
-                    {
-                        var func = dynamicMethod.CreateDelegate<ShortMethod>();
-                        returnRegister.UShort = func();
-                        break;
-                    }
-                    case 8:
-                    {
-                        var func = dynamicMethod.CreateDelegate<LongMethod>();
-                        returnRegister.ULong = func();
-                        break;
-                    }
-                    default:
-                    {
-                        var func = dynamicMethod.CreateDelegate<IntMethod>();
-                        returnRegister.UInteger = func();
-                        break;
-                    }
-                }
-                break;
+                    1 => CallTypeKind.Byte,
+                    2 => CallTypeKind.UShort,
+                    8 => CallTypeKind.ULong,
+                    _ => CallTypeKind.UInt
+                };
             case TypeKind.Float:
-            {
-                if (returnedType.Size == 4)
-                {
-                    var func = dynamicMethod.CreateDelegate<FloatMethod>();
-                    returnRegister.Double = func();
-                }
-                else
-                {
-                    var func = dynamicMethod.CreateDelegate<DoubleMethod>();
-                    returnRegister.Double = func();
-                }
-                break;
-            }
+                return type.Size == 4 ? CallTypeKind.Float : CallTypeKind.Double;
             default:
+                return CallTypeKind.IntPtr;
+        }
+    }
+
+    private static Type GetNativeType(CallTypeKind kind) => kind switch
+    {
+        CallTypeKind.Void => typeof(void),
+        CallTypeKind.Bool => typeof(bool),
+        CallTypeKind.Byte => typeof(byte),
+        CallTypeKind.UShort => typeof(ushort),
+        CallTypeKind.UInt => typeof(uint),
+        CallTypeKind.ULong => typeof(ulong),
+        CallTypeKind.Float => typeof(float),
+        CallTypeKind.Double => typeof(double),
+        _ => typeof(IntPtr)
+    };
+
+    // Emits a cached thunk with signature: Register NativeCallThunk(IntPtr functionPointer, Register* args)
+    // Equivalent C#:
+    //   Register returnLocal = default;
+    //   *(T*)&returnLocal = ((delegate* unmanaged[Cdecl]<T0, T1, ..., T>)functionPointer)(*(T0*)&args[0], *(T1*)&args[1], ...);
+    //   return returnLocal;
+    private static NativeCallThunk CreateNativeCallThunk(CallTypeKind returnKind, ReadOnlySpan<CallTypeKind> argKinds)
+    {
+        var dynamicMethod = new DynamicMethod("NativeCallThunk", typeof(Register), [typeof(IntPtr), typeof(Register*)], typeof(ProgramRunner), true);
+        var il = dynamicMethod.GetILGenerator();
+
+        // Zero-initialized by default (InitLocals = true), so sub-8-byte returns leave upper bytes zeroed
+        var returnLocal = il.DeclareLocal(typeof(Register));
+        var nativeReturnType = GetNativeType(returnKind);
+        var argumentTypes = argKinds.Length == 0 ? Type.EmptyTypes : new Type[argKinds.Length];
+
+        if (returnKind != CallTypeKind.Void)
+        {
+            // Push &returnLocal onto the stack before arguments so that after calli pushes the return value,
+            // the stack holds [&returnLocal, returnValue] ready for stind.*
+            il.Emit(OpCodes.Ldloca_S, returnLocal);
+        }
+
+        for (var i = 0; i < argKinds.Length; i++)
+        {
+            var kind = argKinds[i];
+            argumentTypes[i] = GetNativeType(kind);
+
+            // Compute &args[i] = arg1 + i * sizeof(Register) (all Register union fields are at offset 0)
+            il.Emit(OpCodes.Ldarg_1); // push args (Register*)
+            if (i > 0)
             {
-                var func = dynamicMethod.CreateDelegate<PtrMethod>();
-                returnRegister.Pointer = func();
-                break;
+                il.Emit(OpCodes.Ldc_I4, i * sizeof(Register)); // push byte offset
+                il.Emit(OpCodes.Add);                          // push args + byte offset
+            }
+
+            // Dereference &args[i] as the target C type and push the value onto the evaluation stack
+            switch (kind)
+            {
+                case CallTypeKind.Bool:
+                case CallTypeKind.Byte:
+                    il.Emit(OpCodes.Ldind_U1); // load unsigned 1-byte int
+                    break;
+                case CallTypeKind.UShort:
+                    il.Emit(OpCodes.Ldind_U2); // load unsigned 2-byte int
+                    break;
+                case CallTypeKind.UInt:
+                    il.Emit(OpCodes.Ldind_U4); // load unsigned 4-byte int
+                    break;
+                case CallTypeKind.ULong:
+                    il.Emit(OpCodes.Ldind_I8); // load 8-byte int
+                    break;
+                case CallTypeKind.Float:
+                    il.Emit(OpCodes.Ldind_R4); // load 4-byte IEEE float
+                    break;
+                case CallTypeKind.Double:
+                    il.Emit(OpCodes.Ldind_R8); // load 8-byte IEEE double
+                    break;
+                default:
+                    il.Emit(OpCodes.Ldind_I);  // load native pointer-sized int (IntPtr)
+                    break;
             }
         }
 
-        return returnRegister;
+        // Push target function pointer (arg0) and invoke it indirectly using Cdecl calling convention
+        il.Emit(OpCodes.Ldarg_0);
+        il.EmitCalli(OpCodes.Calli, CallingConvention.Cdecl, nativeReturnType, argumentTypes);
+
+        // Store the return value (if any) into &returnLocal that was pushed before the call
+        switch (returnKind)
+        {
+            case CallTypeKind.Void:
+                break;
+            case CallTypeKind.Bool:
+            case CallTypeKind.Byte:
+                il.Emit(OpCodes.Stind_I1); // store 1-byte int into returnLocal
+                break;
+            case CallTypeKind.UShort:
+                il.Emit(OpCodes.Stind_I2); // store 2-byte int into returnLocal
+                break;
+            case CallTypeKind.UInt:
+                il.Emit(OpCodes.Stind_I4); // store 4-byte int into returnLocal
+                break;
+            case CallTypeKind.ULong:
+                il.Emit(OpCodes.Stind_I8); // store 8-byte int into returnLocal
+                break;
+            case CallTypeKind.Float:
+                il.Emit(OpCodes.Stind_R4); // store 4-byte float into returnLocal
+                break;
+            case CallTypeKind.Double:
+                il.Emit(OpCodes.Stind_R8); // store 8-byte double into returnLocal
+                break;
+            default:
+                il.Emit(OpCodes.Stind_I);  // store native pointer-sized int into returnLocal
+                break;
+        }
+
+        // Load the completed Register struct and return it
+        il.Emit(OpCodes.Ldloc_S, returnLocal);
+        il.Emit(OpCodes.Ret);
+
+        return dynamicMethod.CreateDelegate<NativeCallThunk>();
     }
 
-    private delegate void VoidMethod();
-    private delegate bool BoolMethod();
-    private delegate byte ByteMethod();
-    private delegate ushort ShortMethod();
-    private delegate uint IntMethod();
-    private delegate ulong LongMethod();
-    private delegate float FloatMethod();
-    private delegate double DoubleMethod();
-    private delegate IntPtr PtrMethod();
+    [SkipLocalsInit]
+    private static Register MakeCallToFunctionPointer(IntPtr functionPointer, IType returnedType, InstructionValue[] arguments, ReadOnlySpan<Register> registers, IntPtr stackPointer, FunctionIR function, ReadOnlySpan<Register> functionArgs)
+    {
+        var argCount = arguments.Length;
+        Span<Register> args = stackalloc Register[argCount];
+        for (var i = 0; i < argCount; i++)
+        {
+            args[i] = GetValue(arguments[i], registers, stackPointer, function, functionArgs);
+        }
+
+        if (ManagedFunctionPointers.TryGetValue(functionPointer, out var managedFunction))
+        {
+            return ExecuteFunction(managedFunction, args);
+        }
+
+        var returnKind = GetCallTypeKind(returnedType);
+        NativeCallThunk thunk;
+
+        if (argCount <= 14)
+        {
+            ulong key = (ulong)returnKind | ((ulong)argCount << 4);
+            for (var i = 0; i < argCount; i++)
+            {
+                key |= (ulong)GetCallTypeKind(arguments[i].Type) << (8 + i * 4);
+            }
+
+            if (!NativeCallThunks.TryGetValue(key, out thunk))
+            {
+                Span<CallTypeKind> argKinds = stackalloc CallTypeKind[argCount];
+                for (var i = 0; i < argCount; i++)
+                {
+                    argKinds[i] = GetCallTypeKind(arguments[i].Type);
+                }
+                thunk = NativeCallThunks[key] = CreateNativeCallThunk(returnKind, argKinds);
+            }
+        }
+        else
+        {
+            Span<CallTypeKind> argKinds = stackalloc CallTypeKind[argCount];
+            Span<char> keyChars = stackalloc char[argCount + 1];
+            keyChars[0] = (char)('0' + (int)returnKind);
+            for (var i = 0; i < argCount; i++)
+            {
+                var kind = GetCallTypeKind(arguments[i].Type);
+                argKinds[i] = kind;
+                keyChars[i + 1] = (char)('0' + (int)kind);
+            }
+            var key = new string(keyChars);
+            if (!LargeNativeCallThunks.TryGetValue(key, out thunk))
+            {
+                thunk = LargeNativeCallThunks[key] = CreateNativeCallThunk(returnKind, argKinds);
+            }
+        }
+
+        fixed (Register* argsPtr = args)
+        {
+            return thunk(functionPointer, argsPtr);
+        }
+    }
+
+    [SkipLocalsInit]
+    private static void ExecuteInlineAssembly(AssemblyAst assembly, Instruction instruction, ReadOnlySpan<Register> registers, IntPtr stackPointer, FunctionIR function, ReadOnlySpan<Register> arguments)
+    {
+        if (assembly.CompiledStub == IntPtr.Zero)
+        {
+            assembly.CompiledStub = CompileInlineAssemblyStub(assembly, instruction);
+        }
+
+        var inCount = assembly.InRegisters.Count;
+        var outCount = assembly.OutValues.Count;
+        ulong* inValues = stackalloc ulong[inCount];
+        ulong* outPointers = stackalloc ulong[outCount];
+
+        for (var i = 0; i < inCount; i++)
+        {
+            inValues[i] = GetValue(instruction.Value1.Values[i], registers, stackPointer, function, arguments).ULong;
+        }
+        for (var i = 0; i < outCount; i++)
+        {
+            outPointers[i] = GetValue(instruction.Value2.Values[i], registers, stackPointer, function, arguments).ULong;
+        }
+
+        ((delegate* unmanaged<ulong*, ulong*, void>)assembly.CompiledStub)(inValues, outPointers);
+    }
+
+    private static IntPtr CompileInlineAssemblyStub(AssemblyAst assembly, Instruction instruction)
+    {
+        var estimatedBytes = assembly.InRegisters.Count * 8 + assembly.Instructions.Count * 4 + assembly.OutValues.Count * 16 + 16;
+        var assemblyCode = new List<byte>(estimatedBytes);
+
+        #if _WINDOWS
+        const byte arg0Offset = 1; // rcx
+        const byte pushArg1Opcode = 0x52; // push rdx
+        #elif _LINUX
+        const byte arg0Offset = 7; // rdi
+        const byte pushArg1Opcode = 0x56; // push rsi
+        #endif
+
+        // Preserve outPointers on the stack across the inline assembly body
+        if (assembly.OutValues.Count > 0)
+        {
+            assemblyCode.Add(pushArg1Opcode);
+        }
+
+        // Find staging register for non-GP (XMM/YMM/ZMM) inputs, avoiding inputs and arg0
+        RegisterDefinition stagingRegister = null;
+        if (assembly.FindStagingInputRegister)
+        {
+            foreach (var (_, definition) in Assembly.Registers)
+            {
+                if (definition.Type != RegisterType.General)
+                {
+                    break;
+                }
+                if (definition.Size != 8 || (definition.Offset == 4 && definition.RexMode == RegisterRexMode.None))
+                {
+                    continue;
+                }
+                if (definition.Offset == arg0Offset && definition.RexMode != RegisterRexMode.Extended)
+                {
+                    continue;
+                }
+                var inInputs = false;
+                foreach (var (_, input) in assembly.InRegisters)
+                {
+                    if (SamePhysicalRegister(input.RegisterDefinition, definition))
+                    {
+                        inInputs = true;
+                        break;
+                    }
+                }
+                if (!inInputs)
+                {
+                    stagingRegister = definition;
+                    break;
+                }
+            }
+            Debug.Assert(stagingRegister != null, "Unable to set staging register for capturing inputs");
+        }
+
+        // Load inputs from [arg0 + i * 8], deferring arg0 itself until last if it is an input
+        var deferredArg0Index = -1;
+        var i = 0;
+        foreach (var (_, input) in assembly.InRegisters)
+        {
+            var def = input.RegisterDefinition;
+            if (def.Type == RegisterType.General)
+            {
+                if (def.Offset == arg0Offset && def.RexMode != RegisterRexMode.Extended)
+                {
+                    deferredArg0Index = i;
+                }
+                else
+                {
+                    EmitMovFromMemory(assemblyCode, def.Offset, def.RexMode == RegisterRexMode.Extended, arg0Offset, false, i * 8);
+                }
+            }
+            else
+            {
+                EmitMovFromMemory(assemblyCode, stagingRegister.Offset, stagingRegister.RexMode == RegisterRexMode.Extended, arg0Offset, false, i * 8);
+                WriteAssemblyInstruction(Assembly.GetInstructions("movq")[0], def, stagingRegister, assemblyCode);
+            }
+            i++;
+        }
+
+        if (deferredArg0Index >= 0)
+        {
+            EmitMovFromMemory(assemblyCode, arg0Offset, false, arg0Offset, false, deferredArg0Index * 8);
+        }
+
+        // Emit body instructions
+        foreach (var instr in assembly.Instructions)
+        {
+            WriteAssemblyInstruction(instr, assemblyCode);
+        }
+
+        // Capture output registers using outPointers saved at [rsp]
+        if (assembly.OutValues.Count > 0)
+        {
+            stagingRegister = null;
+            foreach (var (_, definition) in Assembly.Registers)
+            {
+                if (definition.Type != RegisterType.General)
+                {
+                    break;
+                }
+                if (definition.Size != 8 || (definition.Offset == 4 && definition.RexMode == RegisterRexMode.None))
+                {
+                    continue;
+                }
+                var inOutputs = false;
+                foreach (var output in assembly.OutValues)
+                {
+                    if (SamePhysicalRegister(output.RegisterDefinition, definition))
+                    {
+                        inOutputs = true;
+                        break;
+                    }
+                }
+                if (!inOutputs)
+                {
+                    stagingRegister = definition;
+                    break;
+                }
+            }
+            Debug.Assert(stagingRegister != null, "Unable to set staging register for capturing outputs");
+
+            var movDefs = Assembly.GetInstructions("mov");
+            var stagingExt = stagingRegister.RexMode == RegisterRexMode.Extended;
+
+            i = 0;
+            foreach (var output in assembly.OutValues)
+            {
+                var outputValue = instruction.Value2.Values[i];
+
+                // staging = [rsp] (outPointers); staging = [staging + i * 8] (destination pointer)
+                EmitMovFromMemory(assemblyCode, stagingRegister.Offset, stagingExt, 4, false, 0);
+                EmitMovFromMemory(assemblyCode, stagingRegister.Offset, stagingExt, stagingRegister.Offset, stagingExt, i * 8);
+
+                if (outputValue.Type.TypeKind == TypeKind.Float)
+                {
+                    if (outputValue.Type.Size == 4)
+                    {
+                        WriteAssemblyInstruction(Assembly.GetInstructions("movss")[0], stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
+                    }
+                    else
+                    {
+                        WriteAssemblyInstruction(Assembly.GetInstructions("movsd")[0], stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
+                    }
+                }
+                else
+                {
+                    var movStore = output.RegisterDefinition.Size switch
+                    {
+                        1 => movDefs[7],
+                        2 => movDefs[5],
+                        4 => movDefs[3],
+                        _ => movDefs[1]
+                    };
+                    WriteAssemblyInstruction(movStore, stagingRegister, output.RegisterDefinition, assemblyCode, deref1: true);
+                }
+                i++;
+            }
+
+            // add rsp, 8
+            assemblyCode.Add(0x48);
+            assemblyCode.Add(0x83);
+            assemblyCode.Add(0xC4);
+            assemblyCode.Add(0x08);
+        }
+
+        // ret
+        assemblyCode.Add(0xC3);
+
+        return AllocateExecutableCode(CollectionsMarshal.AsSpan(assemblyCode));
+    }
+
+    private static void EmitMovFromMemory(List<byte> code, byte dstOffset, bool dstExt, byte baseOffset, bool baseExt, int disp)
+    {
+        byte rex = (byte)(0x48 | (dstExt ? 0x04 : 0) | (baseExt ? 0x01 : 0));
+        code.Add(rex);
+        code.Add(0x8B);
+
+        if (disp == 0 && baseOffset != 5)
+        {
+            code.Add((byte)((dstOffset << 3) | baseOffset));
+            if (baseOffset == 4) code.Add(0x24);
+        }
+        else if (disp >= sbyte.MinValue && disp <= sbyte.MaxValue)
+        {
+            code.Add((byte)(0x40 | (dstOffset << 3) | baseOffset));
+            if (baseOffset == 4) code.Add(0x24);
+            code.Add((byte)(sbyte)disp);
+        }
+        else
+        {
+            code.Add((byte)(0x80 | (dstOffset << 3) | baseOffset));
+            if (baseOffset == 4) code.Add(0x24);
+            WriteConstant(code, (ulong)(uint)disp, 4);
+        }
+    }
+
+    private static IntPtr AllocateExecutableCode(ReadOnlySpan<byte> code)
+    {
+        var alignedLength = (code.Length + 15) & ~15;
+        if (_assemblyPagePointer == IntPtr.Zero || _assemblyPageCursor + alignedLength > _assemblyPageSize)
+        {
+            var allocSize = Math.Max(AssemblyPageSize, alignedLength);
+            #if _LINUX
+            _assemblyPagePointer = mmap(IntPtr.Zero, allocSize, 0x7, 0x4022, 0, 0);
+            #elif _WINDOWS
+            _assemblyPagePointer = VirtualAlloc(IntPtr.Zero, allocSize, 0x3000, 0x40);
+            #endif
+            _assemblyPageSize = allocSize;
+            _assemblyPageCursor = 0;
+        }
+
+        var target = _assemblyPagePointer + _assemblyPageCursor;
+        _assemblyPageCursor += alignedLength;
+        code.CopyTo(new Span<byte>(target.ToPointer(), code.Length));
+        return target;
+    }
 
     private static bool SamePhysicalRegister(RegisterDefinition a, RegisterDefinition b) =>
         a.Type == b.Type && a.Offset == b.Offset && (a.RexMode == RegisterRexMode.Extended) == (b.RexMode == RegisterRexMode.Extended);
@@ -2392,41 +2578,6 @@ public static unsafe class ProgramRunner
     private static extern bool VirtualFree(IntPtr lpAddress, long dwSize, int dwFreeType);
     #endif
 
-    private static Register ConvertToRegister(object value)
-    {
-        var register = new Register();
-        switch (value)
-        {
-            case Register r:
-                return r;
-            case bool b:
-                register.Bool = b;
-                break;
-            case byte b:
-                register.Byte = b;
-                break;
-            case ushort s:
-                register.UShort = s;
-                break;
-            case uint u:
-                register.UInteger = u;
-                break;
-            case ulong l:
-                register.ULong = l;
-                break;
-            case float f:
-                register.Float = f;
-                break;
-            case double d:
-                register.Double = d;
-                break;
-            case IntPtr ptr:
-                register.Pointer = ptr;
-                break;
-        }
-        return register;
-    }
-
     private static IntPtr GetExternFunctionPointer(FunctionAst function)
     {
         var library = function.Library == null ? function.ExternLib : function.Library.FileName == null ?
@@ -2528,7 +2679,6 @@ public static unsafe class ProgramRunner
     {
         if (function.FunctionPointer != IntPtr.Zero) return function.FunctionPointer;
 
-        var argumentTypes = new Type[function.Source.Arguments.Count];
         if ((function.Source.Flags & FunctionFlags.Extern) != 0)
         {
             var functionAst = (FunctionAst)function.Source;
@@ -2536,70 +2686,112 @@ public static unsafe class ProgramRunner
         }
         else
         {
-            var parameters = new ParameterExpression[argumentTypes.Length];
-            var arguments = new Expression[argumentTypes.Length];
-            for (var i = 0; i < parameters.Length; i++)
+            var argCount = function.Source.Arguments.Count;
+            var argumentTypes = new Type[argCount];
+            var dynamicParamTypes = new Type[argCount + 1];
+            dynamicParamTypes[0] = typeof(FunctionIR);
+
+            for (var i = 0; i < argCount; i++)
             {
-                var type = argumentTypes[i] = GetType(function.Source.Arguments[i].Type);
-                parameters[i] = Expression.Parameter(type);
-                arguments[i] = Expression.Convert(parameters[i], typeof(object));
+                var type = GetType(function.Source.Arguments[i].Type);
+                argumentTypes[i] = type;
+                dynamicParamTypes[i + 1] = type;
             }
 
-            var functionArguments = Expression.NewArrayInit(typeof(object), arguments);
-            var call = Expression.Call(_executeFunction, Expression.Constant(function), functionArguments);
+            // Emits a reverse-P/Invoke callback thunk bound to `function` (arg0) that packs typed arguments
+            // into a stack-allocated Register* buffer without boxing and calls ExecuteFunctionFromPointer.
+            // Equivalent C#:
+            //   Register* args = stackalloc Register[argCount]; // zero-initialized via InitLocals
+            //   *(T0*)&args[0] = p0; *(T1*)&args[1] = p1; ...
+            //   return ExecuteFunctionFromPointer(function, args, argCount);
+            var dynamicMethod = new DynamicMethod(function.Source.Name, typeof(Register), dynamicParamTypes, typeof(ProgramRunner), true);
+            var il = dynamicMethod.GetILGenerator();
 
-            // Compile the expression to a delegate
+            if (argCount > 0)
+            {
+                // Allocate argCount * sizeof(Register) zero-initialized bytes on the stack and store pointer in local 0
+                il.DeclareLocal(typeof(Register*));
+                il.Emit(OpCodes.Ldc_I4, argCount * sizeof(Register)); // push byte count (int32)
+                il.Emit(OpCodes.Conv_U);                              // convert to native unsigned int for localloc
+                il.Emit(OpCodes.Localloc);                            // stackalloc buffer -> pushes Register*
+                il.Emit(OpCodes.Stloc_0);                             // store Register* in local 0
+
+                for (var i = 0; i < argCount; i++)
+                {
+                    // Push destination address &args[i] = local0 + i * sizeof(Register)
+                    il.Emit(OpCodes.Ldloc_0);
+                    if (i > 0)
+                    {
+                        il.Emit(OpCodes.Ldc_I4, i * sizeof(Register));
+                        il.Emit(OpCodes.Add);
+                    }
+                    // Push callback parameter i (offset by +1 because arg0 is the bound FunctionIR)
+                    il.Emit(OpCodes.Ldarg, i + 1);
+
+                    // Store parameter directly into &args[i] (all Register fields are at offset 0)
+                    switch (GetCallTypeKind(function.Source.Arguments[i].Type))
+                    {
+                        case CallTypeKind.Bool:
+                        case CallTypeKind.Byte:
+                            il.Emit(OpCodes.Stind_I1); // store 1-byte int
+                            break;
+                        case CallTypeKind.UShort:
+                            il.Emit(OpCodes.Stind_I2); // store 2-byte int
+                            break;
+                        case CallTypeKind.UInt:
+                            il.Emit(OpCodes.Stind_I4); // store 4-byte int
+                            break;
+                        case CallTypeKind.ULong:
+                            il.Emit(OpCodes.Stind_I8); // store 8-byte int
+                            break;
+                        case CallTypeKind.Float:
+                            il.Emit(OpCodes.Stind_R4); // store 4-byte float
+                            break;
+                        case CallTypeKind.Double:
+                            il.Emit(OpCodes.Stind_R8); // store 8-byte double
+                            break;
+                        default:
+                            il.Emit(OpCodes.Stind_I);  // store native pointer-sized int (IntPtr)
+                            break;
+                    }
+                }
+
+                // Call ExecuteFunctionFromPointer(function, args, argCount) and return its Register result
+                il.Emit(OpCodes.Ldarg_0);          // push bound FunctionIR
+                il.Emit(OpCodes.Ldloc_0);          // push Register* args
+                il.Emit(OpCodes.Ldc_I4, argCount); // push int argCount
+                il.Emit(OpCodes.Call, _executeFunction);
+                il.Emit(OpCodes.Ret);
+            }
+            else
+            {
+                // No arguments: call ExecuteFunctionFromPointer(function, null, 0)
+                il.Emit(OpCodes.Ldarg_0); // push bound FunctionIR
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Conv_I);  // push (Register*)0 (null native int)
+                il.Emit(OpCodes.Ldc_I4_0);// push argCount = 0
+                il.Emit(OpCodes.Call, _executeFunction);
+                il.Emit(OpCodes.Ret);
+            }
+
             var delegateType = CreateDelegateType(function.Source.Name, argumentTypes, typeof(Register));
-            var functionDelegate = Expression.Lambda(delegateType, call, parameters).Compile();
+            var functionDelegate = dynamicMethod.CreateDelegate(delegateType, function);
             GCHandle.Alloc(functionDelegate); // Prevent the pointer from being garbage collected
             function.FunctionPointer = Marshal.GetFunctionPointerForDelegate(functionDelegate);
+            ManagedFunctionPointers[function.FunctionPointer] = function;
         }
 
         return function.FunctionPointer;
     }
 
-    private static Type GetType(IType type)
+    private static Type GetType(IType type) => GetNativeType(GetCallTypeKind(type));
+
+    private static Register ExecuteFunctionFromPointer(FunctionIR function, Register* args, int argCount)
     {
-        switch (type?.TypeKind)
-        {
-            case TypeKind.Void:
-                return typeof(void);
-            case TypeKind.Boolean:
-                return typeof(bool);
-            case TypeKind.Integer:
-            case TypeKind.Enum:
-            case TypeKind.Type:
-                switch (type.Size)
-                {
-                    case 1:
-                        return typeof(byte);
-                    case 2:
-                        return typeof(ushort);
-                    case 8:
-                        return typeof(ulong);
-                    default:
-                        return typeof(uint);
-                }
-            case TypeKind.Float:
-                return type.Size == 4 ? typeof(float) : typeof(double);
-            default:
-                return typeof(IntPtr);
-        }
+        return ExecuteFunction(function, new ReadOnlySpan<Register>(args, argCount));
     }
 
-    private static Register ExecuteFunctionFromDelegate(FunctionIR function, object[] arguments)
-    {
-        Span<Register> args = stackalloc Register[arguments.Length];
-        for (var i = 0; i < args.Length; i++)
-        {
-            args[i] = ConvertToRegister(arguments[i]);
-        }
-
-        return ExecuteFunction(function, args);
-    }
-
-    private static MethodInfo GetMethodInfo(Delegate d) => d.Method;
-    private static readonly MethodInfo _executeFunction = GetMethodInfo(ExecuteFunctionFromDelegate);
+    private static readonly MethodInfo _executeFunction = typeof(ProgramRunner).GetMethod(nameof(ExecuteFunctionFromPointer), BindingFlags.NonPublic | BindingFlags.Static);
 
     // Borrowed from https://source.dot.net/#System.Linq.Expressions/System/Linq/Expressions/Compiler/DelegateHelpers.cs,117 so I don't have to load the function with reflection
     private static Type CreateDelegateType(string name, Type[] argumentTypes, Type returnType)
