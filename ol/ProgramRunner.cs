@@ -547,7 +547,7 @@ public static unsafe class ProgramRunner
         while (true)
         {
             Debug.Assert(instructionPointer < instructions.Length);
-            var instruction = instructions[instructionPointer++];
+            ref readonly var instruction = ref instructions[instructionPointer++];
 
             switch (instruction.Type)
             {
@@ -2095,7 +2095,7 @@ public static unsafe class ProgramRunner
     }
 
     [SkipLocalsInit]
-    private static void ExecuteInlineAssembly(AssemblyAst assembly, Instruction instruction, ReadOnlySpan<Register> registers, IntPtr stackPointer, ReadOnlySpan<Allocation> allocations, ReadOnlySpan<Register> arguments)
+    private static void ExecuteInlineAssembly(AssemblyAst assembly, in Instruction instruction, ReadOnlySpan<Register> registers, IntPtr stackPointer, ReadOnlySpan<Allocation> allocations, ReadOnlySpan<Register> arguments)
     {
         if (assembly.CompiledStub == IntPtr.Zero)
         {
@@ -2119,7 +2119,7 @@ public static unsafe class ProgramRunner
         ((delegate* unmanaged<ulong*, ulong*, void>)assembly.CompiledStub)(inValues, outPointers);
     }
 
-    private static IntPtr CompileInlineAssemblyStub(AssemblyAst assembly, Instruction instruction)
+    private static IntPtr CompileInlineAssemblyStub(AssemblyAst assembly, in Instruction instruction)
     {
         var estimatedBytes = assembly.InRegisters.Count * 8 + assembly.Instructions.Count * 4 + assembly.OutValues.Count * 16 + 16;
         var assemblyCode = new List<byte>(estimatedBytes);

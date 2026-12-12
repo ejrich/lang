@@ -60,22 +60,23 @@ public class BasicBlock
     public int Location { get; set; }
 }
 
-public class Instruction
+public struct Instruction
 {
-    public InstructionType Type { get; set; }
-    public int ValueIndex { get; set; }
-    public IAst Source { get; set; }
-    public IScope Scope { get; set; }
+    public InstructionType Type;
+    public bool Flag;
+    public int ValueIndex;
 
     // Used for Call, GetPointer, GetStructPointer, and debug locations
-    public int Index { get; set; }
-    public int Int { get; set; }
-    public bool Flag { get; set; }
-    public string String { get; set; }
-    public IType LoadType { get; set; }
+    public int Index;
+    public int Int;
 
-    public InstructionValue Value1 { get; set; }
-    public InstructionValue Value2 { get; set; }
+    public IAst Source;
+    public IScope Scope;
+    public string String;
+    public IType LoadType;
+
+    public InstructionValue Value1;
+    public InstructionValue Value2;
 }
 
 public class InstructionValue
@@ -117,7 +118,7 @@ public struct Constant
     [FieldOffset(0)] public double Double;
 }
 
-public enum InstructionType
+public enum InstructionType : byte
 {
     None = 0,
     Jump,

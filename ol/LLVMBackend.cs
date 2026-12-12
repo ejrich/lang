@@ -1299,15 +1299,16 @@ public static unsafe class LLVMBackend
         // Write the instructions
         var blockIndex = 0;
         var instructionIndex = 0;
+        var instructions = CollectionsMarshal.AsSpan(function.Instructions);
         Span<LLVMValueRef> values = stackalloc LLVMValueRef[function.ValueCount];
         while (blockIndex < function.BasicBlocks.Count)
         {
             LLVM.PositionBuilderAtEnd(_builder, basicBlocks[blockIndex]); // Redundant for the first pass, not a big deal
-            var instructionToStopAt = blockIndex < function.BasicBlocks.Count - 1 ? function.BasicBlocks[blockIndex + 1].Location : function.Instructions.Count;
+            var instructionToStopAt = blockIndex < function.BasicBlocks.Count - 1 ? function.BasicBlocks[blockIndex + 1].Location : instructions.Length;
             var breakToNextBlock = true;
             while (instructionIndex < instructionToStopAt)
             {
-                var instruction = function.Instructions[instructionIndex++];
+                ref readonly var instruction = ref instructions[instructionIndex++];
 
                 if (_emitDebug && currentScope != instruction.Scope)
                 {

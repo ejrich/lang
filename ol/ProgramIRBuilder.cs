@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace ol;
@@ -1371,16 +1372,16 @@ public static class ProgramIRBuilder
         return FinishConditional(function, conditional, elseBlock, jumpToAfter);
     }
 
-    private static Instruction PatchConditionalBody(FunctionIR function, ConditionalAst conditional, IScope scope, int instructionCount, ref BasicBlock elseBlock)
+    private static int PatchConditionalBody(FunctionIR function, ConditionalAst conditional, IScope scope, int instructionCount, ref BasicBlock elseBlock)
     {
-        Instruction jumpToAfter = null;
+        var jumpToAfterIndex = -1;
         var currentBlock = function.BasicBlocks[^1];
 
         // For when the the if block does not return and there is an else block, a jump to the after block is required
         if (!(conditional.IfBlock.Returns || conditional.IfBlock.Breaks) && conditional.ElseBlock != null)
         {
-            jumpToAfter = new Instruction {Type = InstructionType.Jump, Scope = scope};
-            function.Instructions.Add(jumpToAfter);
+            jumpToAfterIndex = function.Instructions.Count;
+            function.Instructions.Add(new Instruction {Type = InstructionType.Jump, Scope = scope});
             AddBasicBlock(function, elseBlock);
         }
         else if (currentBlock.Location < function.Instructions.Count)
@@ -1390,9 +1391,10 @@ public static class ProgramIRBuilder
         else
         {
             // Patch the conditional jumps to the else basic block to be the last body block that is currently empty
-            for (; instructionCount < function.Instructions.Count; instructionCount++)
+            var instructions = CollectionsMarshal.AsSpan(function.Instructions);
+            for (; instructionCount < instructions.Length; instructionCount++)
             {
-                var instruction = function.Instructions[instructionCount];
+                ref readonly var instruction = ref instructions[instructionCount];
                 if (instruction.Type == InstructionType.ConditionalJump && instruction.Value2.JumpBlock == elseBlock)
                 {
                     instruction.Value2.JumpBlock = currentBlock;
@@ -1401,10 +1403,10 @@ public static class ProgramIRBuilder
             elseBlock = currentBlock;
         }
 
-        return jumpToAfter;
+        return jumpToAfterIndex;
     }
 
-    private static bool FinishConditional(FunctionIR function, ConditionalAst conditional, BasicBlock elseBlock, Instruction jumpToAfter)
+    private static bool FinishConditional(FunctionIR function, ConditionalAst conditional, BasicBlock elseBlock, int jumpToAfterIndex)
     {
         if ((conditional.IfBlock.Returns && conditional.ElseBlock.Returns) || (conditional.IfBlock.Breaks && conditional.ElseBlock.Breaks))
         {
@@ -1426,9 +1428,9 @@ public static class ProgramIRBuilder
             afterBlock = elseBlock;
         }
 
-        if (jumpToAfter != null)
+        if (jumpToAfterIndex >= 0)
         {
-            jumpToAfter.Value1 = BasicBlockValue(afterBlock);
+            CollectionsMarshal.AsSpan(function.Instructions)[jumpToAfterIndex].Value1 = BasicBlockValue(afterBlock);
         }
 
         return false;
@@ -1612,18 +1614,18 @@ public static class ProgramIRBuilder
 
     private static void EmitEachBody(FunctionIR function, EachAst each, IType indexType, IType returnType, InstructionValue indexValue, InstructionValue indexVariable, InstructionValue condition, BasicBlock conditionBlock)
     {
-        var conditionJump = new Instruction {Type = InstructionType.ConditionalJump, Scope = each.Body, Value1 = condition};
-        function.Instructions.Add(conditionJump);
+        var conditionJumpIndex = function.Instructions.Count;
+        function.Instructions.Add(new Instruction {Type = InstructionType.ConditionalJump, Scope = each.Body, Value1 = condition});
         var instructionCount = function.Instructions.Count;
 
         var eachBodyBlock = AddBasicBlock(function);
         var eachIncrementBlock = new BasicBlock();
         var afterBlock = new BasicBlock();
         EmitScope(function, each.Body, returnType, afterBlock, eachIncrementBlock);
-        FinishEachBody(function, each, instructionCount, indexType, indexValue, indexVariable, conditionJump, conditionBlock, eachBodyBlock, eachIncrementBlock, afterBlock);
+        FinishEachBody(function, each, instructionCount, indexType, indexValue, indexVariable, conditionJumpIndex, conditionBlock, eachBodyBlock, eachIncrementBlock, afterBlock);
     }
 
-    private static void FinishEachBody(FunctionIR function, EachAst each, int instructionCount, IType indexType, InstructionValue indexValue, InstructionValue indexVariable, Instruction conditionJump, BasicBlock conditionBlock, BasicBlock eachBodyBlock, BasicBlock eachIncrementBlock, BasicBlock afterBlock)
+    private static void FinishEachBody(FunctionIR function, EachAst each, int instructionCount, IType indexType, InstructionValue indexValue, InstructionValue indexVariable, int conditionJumpIndex, BasicBlock conditionBlock, BasicBlock eachBodyBlock, BasicBlock eachIncrementBlock, BasicBlock afterBlock)
     {
         var currentBlock = function.BasicBlocks[^1];
         if (currentBlock.Location < function.Instructions.Count)
@@ -1633,9 +1635,10 @@ public static class ProgramIRBuilder
         else
         {
             // Patch the jumps to the increment basic block to be the last body block that is currently empty
-            for (; instructionCount < function.Instructions.Count; instructionCount++)
+            var instructions = CollectionsMarshal.AsSpan(function.Instructions);
+            for (; instructionCount < instructions.Length; instructionCount++)
             {
-                var instruction = function.Instructions[instructionCount];
+                ref readonly var instruction = ref instructions[instructionCount];
                 if (instruction.Type == InstructionType.Jump && instruction.Value1.JumpBlock == eachIncrementBlock)
                 {
                     instruction.Value1.JumpBlock = currentBlock;
@@ -1651,7 +1654,7 @@ public static class ProgramIRBuilder
         EmitJump(function, each.Body, conditionBlock);
 
         AddBasicBlock(function, afterBlock);
-        conditionJump.Value2 = BasicBlockValue(afterBlock);
+        CollectionsMarshal.AsSpan(function.Instructions)[conditionJumpIndex].Value2 = BasicBlockValue(afterBlock);
     }
 
     private static void EmitInlineEach(FunctionIR function, EachAst each, IScope scope, IType returnType, InstructionValue returnAllocation, BasicBlock returnBlock)
@@ -1672,15 +1675,15 @@ public static class ProgramIRBuilder
 
     private static void EmitInlineEachBody(FunctionIR function, EachAst each, IType indexType, IType returnType, InstructionValue returnAllocation, BasicBlock returnBlock, InstructionValue indexValue, InstructionValue indexVariable, InstructionValue condition, BasicBlock conditionBlock)
     {
-        var conditionJump = new Instruction {Type = InstructionType.ConditionalJump, Scope = each.Body, Value1 = condition};
-        function.Instructions.Add(conditionJump);
+        var conditionJumpIndex = function.Instructions.Count;
+        function.Instructions.Add(new Instruction {Type = InstructionType.ConditionalJump, Scope = each.Body, Value1 = condition});
         var instructionCount = function.Instructions.Count;
 
         var eachBodyBlock = AddBasicBlock(function);
         var eachIncrementBlock = new BasicBlock();
         var afterBlock = new BasicBlock();
         EmitScopeInline(function, each.Body, returnType, returnAllocation, returnBlock, afterBlock, eachIncrementBlock);
-        FinishEachBody(function, each, instructionCount, indexType, indexValue, indexVariable, conditionJump, conditionBlock, eachBodyBlock, eachIncrementBlock, afterBlock);
+        FinishEachBody(function, each, instructionCount, indexType, indexValue, indexVariable, conditionJumpIndex, conditionBlock, eachBodyBlock, eachIncrementBlock, afterBlock);
     }
 
     private static void EmitInlineAssembly(FunctionIR function, AssemblyAst assembly, IScope scope)
