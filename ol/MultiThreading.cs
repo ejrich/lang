@@ -14,8 +14,10 @@ public static class ThreadPool
 
     public class WorkQueue
     {
-        public volatile int Completed;
-        public volatile int Count;
+        public int Completed;
+        public int Count;
+        public int Waiting;
+        public ManualResetEventSlim WorkEvent { get; } = new(false);
         public ConcurrentQueue<QueueItem> Entries { get; } = new();
     }
 
@@ -120,7 +122,10 @@ public static class ThreadPool
         }
 
         queueItem.Function(queueItem.Data);
-        Interlocked.Increment(ref queue.Completed);
+        if (Interlocked.Increment(ref queue.Completed) == Volatile.Read(ref queue.Count) && Volatile.Read(ref queue.Waiting) != 0)
+        {
+            queue.WorkEvent.Set();
+        }
         return false;
     }
 
@@ -129,15 +134,34 @@ public static class ThreadPool
         Interlocked.Increment(ref queue.Count);
         queue.Entries.Enqueue(new QueueItem {Function = function, Data = data});
         Semaphore.Release();
+        if (Volatile.Read(ref queue.Waiting) != 0)
+        {
+            queue.WorkEvent.Set();
+        }
     }
 
     public static void CompleteWork(WorkQueue queue)
     {
         lock (queue)
         {
-            while (queue.Completed < queue.Count)
+            while (Volatile.Read(ref queue.Completed) < Volatile.Read(ref queue.Count))
             {
-                ExecuteQueuedItem(queue);
+                if (!ExecuteQueuedItem(queue))
+                {
+                    continue;
+                }
+
+                queue.WorkEvent.Reset();
+                Interlocked.Exchange(ref queue.Waiting, 1);
+
+                if (Volatile.Read(ref queue.Completed) >= Volatile.Read(ref queue.Count) || !queue.Entries.IsEmpty)
+                {
+                    Interlocked.Exchange(ref queue.Waiting, 0);
+                    continue;
+                }
+
+                queue.WorkEvent.Wait();
+                Interlocked.Exchange(ref queue.Waiting, 0);
             }
         }
     }
