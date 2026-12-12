@@ -90,6 +90,8 @@ public class InstructionValue
     public Constant ConstantValue { get; set; }
     public ConstantString ConstantString { get; set; }
     public bool UseRawString { get; set; }
+    public bool HasCachedRegister;
+    public Register CachedRegister;
 
     // For calls and constant structs/arrays
     public InstructionValue[] Values { get; set; }

@@ -44,7 +44,7 @@ public static unsafe class ProgramRunner
     #endif
 
     private static int _typeTableVersion;
-    private static int _typeTableIndex;
+    private static int _typeTableIndex = -1;
     private static IntPtr _typeTablePointer;
 
     private const int AssemblyPageSize = 65536;
@@ -541,10 +541,13 @@ public static unsafe class ProgramRunner
         List<(MemoryBlock block, int cursor)> additionalBlocks = null;
         int fileIndex = 0; uint line = 0, column = 0;
 
+        var instructions = CollectionsMarshal.AsSpan(function.Instructions);
+        var allocations = CollectionsMarshal.AsSpan(function.Allocations);
+
         while (true)
         {
-            Debug.Assert(instructionPointer < function.Instructions.Count);
-            var instruction = function.Instructions[instructionPointer++];
+            Debug.Assert(instructionPointer < instructions.Length);
+            var instruction = instructions[instructionPointer++];
 
             switch (instruction.Type)
             {
@@ -555,7 +558,7 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.ConditionalJump:
                 {
-                    var condition = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var condition = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     if (condition.Bool)
                     {
                         instructionPointer = instruction.Value2.JumpBlock.Location;
@@ -564,7 +567,7 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.Return:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     if (stackBlock != null)
                     {
                         stackBlock.Cursor = stackCursor;
@@ -603,7 +606,7 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.Load:
                 {
-                    var pointer = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var pointer = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     switch (instruction.LoadType.TypeKind)
                     {
@@ -661,15 +664,15 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.LoadPointer:
                 {
-                    var pointer = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var pointer = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var loadedPointer = *(IntPtr*)pointer.Pointer;
                     registers[instruction.ValueIndex] = new Register {Pointer = loadedPointer};
                     break;
                 }
                 case InstructionType.Store:
                 {
-                    var pointer = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var value = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var pointer = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var value = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
 
                     switch (instruction.Value2.Type.TypeKind)
                     {
@@ -727,21 +730,21 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.InitializeUnion:
                 {
-                    var pointer = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var pointer = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     ClearMemory(pointer.Pointer, instruction.Int);
                     break;
                 }
                 case InstructionType.GetPointer:
                 {
-                    var pointer = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var index = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var pointer = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var index = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var indexedPointer = pointer.Pointer + instruction.Int * index.Integer;
                     registers[instruction.ValueIndex] = new Register {Pointer = indexedPointer};
                     break;
                 }
                 case InstructionType.GetStructPointer:
                 {
-                    var pointer = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var pointer = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var structPointer = pointer.Pointer + instruction.Int;
                     registers[instruction.ValueIndex] = new Register {Pointer = structPointer};
                     break;
@@ -749,15 +752,15 @@ public static unsafe class ProgramRunner
                 case InstructionType.Call:
                 {
                     var callingFunction = Program.Functions[instruction.Index];
-                    registers[instruction.ValueIndex] = MakeCall(callingFunction, instruction.Value1.Values, registers, stackPointer, function, arguments, instruction.Int, fileIndex, line, column);
+                    registers[instruction.ValueIndex] = MakeCall(callingFunction, instruction.Value1.Values, registers, stackPointer, allocations, arguments, instruction.Int, fileIndex, line, column);
                     break;
                 }
                 case InstructionType.CallFunctionPointer:
                 {
-                    var functionPointer = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var functionPointer = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
 
                     var interfaceAst = (InterfaceAst)instruction.Value1.Type;
-                    registers[instruction.ValueIndex] = MakeCallToFunctionPointer(functionPointer.Pointer, interfaceAst.ReturnType, instruction.Value2.Values, registers, stackPointer, function, arguments);
+                    registers[instruction.ValueIndex] = MakeCallToFunctionPointer(functionPointer.Pointer, interfaceAst.ReturnType, instruction.Value2.Values, registers, stackPointer, allocations, arguments);
                     break;
                 }
                 #if _LINUX
@@ -766,7 +769,7 @@ public static unsafe class ProgramRunner
                     syscallArgs.Fill(0);
                     for (var i = 0; i < instruction.Value1.Values.Length; i++)
                     {
-                        var value = GetValue(instruction.Value1.Values[i], registers, stackPointer, function, arguments);
+                        var value = GetValue(instruction.Value1.Values[i], registers, stackPointer, allocations, arguments);
                         syscallArgs[i] = value.Long;
                     }
 
@@ -778,13 +781,13 @@ public static unsafe class ProgramRunner
                 case InstructionType.InlineAssembly:
                 {
                     var assembly = (AssemblyAst)instruction.Source;
-                    ExecuteInlineAssembly(assembly, instruction, registers, stackPointer, function, arguments);
+                    ExecuteInlineAssembly(assembly, instruction, registers, stackPointer, allocations, arguments);
                     break;
                 }
                 case InstructionType.IntegerExtend:
                 case InstructionType.IntegerTruncate:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     switch (instruction.Value2.Type.Size)
                     {
@@ -843,7 +846,7 @@ public static unsafe class ProgramRunner
                 case InstructionType.UnsignedIntegerToIntegerExtend:
                 case InstructionType.UnsignedIntegerToIntegerTruncate:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     switch (instruction.Value2.Type.Size)
                     {
@@ -869,7 +872,7 @@ public static unsafe class ProgramRunner
                 case InstructionType.UnsignedIntegerExtend:
                 case InstructionType.UnsignedIntegerTruncate:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     switch (instruction.Value2.Type.Size)
                     {
@@ -895,7 +898,7 @@ public static unsafe class ProgramRunner
                 case InstructionType.IntegerToUnsignedIntegerExtend:
                 case InstructionType.IntegerToUnsignedIntegerTruncate:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     switch (instruction.Value2.Type.Size)
                     {
@@ -953,7 +956,7 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.IntegerToFloatCast:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     if (instruction.Value2.Type.Size == 4)
                     {
@@ -982,7 +985,7 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.UnsignedIntegerToFloatCast:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     if (instruction.Value2.Type.Size == 4)
                     {
@@ -997,7 +1000,7 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.FloatCast:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     if (instruction.Value2.Type.Size == 4)
                     {
@@ -1012,7 +1015,7 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.FloatToIntegerCast:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     if (instruction.Value1.Type.Size == 4)
                     {
@@ -1061,7 +1064,7 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.FloatToUnsignedIntegerCast:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     if (instruction.Value1.Type.Size == 4)
                     {
@@ -1081,13 +1084,13 @@ public static unsafe class ProgramRunner
                 case InstructionType.IntegerToEnumCast:
                 {
                     // These instructions are for LLVM, so this is a no-op
-                    registers[instruction.ValueIndex] = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    registers[instruction.ValueIndex] = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     break;
                 }
                 case InstructionType.AllocateArray:
                 {
-                    var pointer = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var length = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var pointer = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var length = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
 
                     var size = instruction.LoadType.Size * length.Long;
                     var (arrayPointer, arrayCursor, arrayBlock) = Allocator.StackAllocate((int)size);
@@ -1114,28 +1117,28 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.IsNull:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var isNull = value.Pointer == IntPtr.Zero;
                     registers[instruction.ValueIndex] = new Register {Bool = isNull};
                     break;
                 }
                 case InstructionType.IsNotNull:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var isNotNull = value.Pointer != IntPtr.Zero;
                     registers[instruction.ValueIndex] = new Register {Bool = isNotNull};
                     break;
                 }
                 case InstructionType.Not:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var not = !value.Bool;
                     registers[instruction.ValueIndex] = new Register {Bool = not};
                     break;
                 }
                 case InstructionType.IntegerNegate:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     switch (instruction.Value1.Type.Size)
                     {
@@ -1160,7 +1163,7 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.FloatNegate:
                 {
-                    var value = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
+                    var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     if (instruction.Value1.Type.Size == 4)
                     {
@@ -1175,96 +1178,96 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.And:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var and = lhs.Bool && rhs.Bool;
                     registers[instruction.ValueIndex] = new Register {Bool = and};
                     break;
                 }
                 case InstructionType.Or:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var or = lhs.Bool || rhs.Bool;
                     registers[instruction.ValueIndex] = new Register {Bool = or};
                     break;
                 }
                 case InstructionType.BitwiseAnd:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var bitwiseAnd = lhs.ULong & rhs.ULong;
                     registers[instruction.ValueIndex] = new Register {ULong = bitwiseAnd};
                     break;
                 }
                 case InstructionType.BitwiseOr:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var bitwiseOr = lhs.ULong | rhs.ULong;
                     registers[instruction.ValueIndex] = new Register {ULong = bitwiseOr};
                     break;
                 }
                 case InstructionType.Xor:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var xor = lhs.ULong ^ rhs.ULong;
                     registers[instruction.ValueIndex] = new Register {ULong = xor};
                     break;
                 }
                 case InstructionType.PointerEquals:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var equals = lhs.Pointer == rhs.Pointer;
                     registers[instruction.ValueIndex] = new Register {Bool = equals};
                     break;
                 }
                 case InstructionType.IntegerEquals:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var equals = lhs.Long == rhs.Long;
                     registers[instruction.ValueIndex] = new Register {Bool = equals};
                     break;
                 }
                 case InstructionType.FloatEquals:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var equals = instruction.Value1.Type.Size == 4 ? lhs.Float == rhs.Float : lhs.Double == rhs.Double;
                     registers[instruction.ValueIndex] = new Register {Bool = equals};
                     break;
                 }
                 case InstructionType.PointerNotEquals:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var notEquals = lhs.Pointer != rhs.Pointer;
                     registers[instruction.ValueIndex] = new Register {Bool = notEquals};
                     break;
                 }
                 case InstructionType.IntegerNotEquals:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var notEquals = lhs.Long != rhs.Long;
                     registers[instruction.ValueIndex] = new Register {Bool = notEquals};
                     break;
                 }
                 case InstructionType.FloatNotEquals:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var equals = instruction.Value1.Type.Size == 4 ? lhs.Float != rhs.Float : lhs.Double != rhs.Double;
                     registers[instruction.ValueIndex] = new Register {Bool = equals};
                     break;
                 }
                 case InstructionType.IntegerGreaterThan:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var greaterThan = instruction.Value1.Type.Size switch {
                         1 => lhs.SByte > rhs.SByte,
                         2 => lhs.Short > rhs.Short,
@@ -1276,24 +1279,24 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.UnsignedIntegerGreaterThan:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var greaterThan = lhs.ULong > rhs.ULong;
                     registers[instruction.ValueIndex] = new Register {Bool = greaterThan};
                     break;
                 }
                 case InstructionType.FloatGreaterThan:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var greaterThan = instruction.Value1.Type.Size == 4 ? lhs.Float > rhs.Float : lhs.Double > rhs.Double;
                     registers[instruction.ValueIndex] = new Register {Bool = greaterThan};
                     break;
                 }
                 case InstructionType.IntegerGreaterThanOrEqual:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var greaterThanOrEqual = instruction.Value1.Type.Size switch {
                         1 => lhs.SByte >= rhs.SByte,
                         2 => lhs.Short >= rhs.Short,
@@ -1305,24 +1308,24 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.UnsignedIntegerGreaterThanOrEqual:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var greaterThanOrEqual = lhs.ULong >= rhs.ULong;
                     registers[instruction.ValueIndex] = new Register {Bool = greaterThanOrEqual};
                     break;
                 }
                 case InstructionType.FloatGreaterThanOrEqual:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var greaterThanOrEqual = instruction.Value1.Type.Size == 4 ? lhs.Float >= rhs.Float : lhs.Double >= rhs.Double;
                     registers[instruction.ValueIndex] = new Register {Bool = greaterThanOrEqual};
                     break;
                 }
                 case InstructionType.IntegerLessThan:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var lessThan = instruction.Value1.Type.Size switch {
                         1 => lhs.SByte < rhs.SByte,
                         2 => lhs.Short < rhs.Short,
@@ -1334,24 +1337,24 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.UnsignedIntegerLessThan:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var lessThan = lhs.ULong < rhs.ULong;
                     registers[instruction.ValueIndex] = new Register {Bool = lessThan};
                     break;
                 }
                 case InstructionType.FloatLessThan:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var lessThan = instruction.Value1.Type.Size == 4 ? lhs.Float < rhs.Float : lhs.Double < rhs.Double;
                     registers[instruction.ValueIndex] = new Register {Bool = lessThan};
                     break;
                 }
                 case InstructionType.IntegerLessThanOrEqual:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var lessThanOrEqual = instruction.Value1.Type.Size switch {
                         1 => lhs.SByte <= rhs.SByte,
                         2 => lhs.Short <= rhs.Short,
@@ -1363,24 +1366,24 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.UnsignedIntegerLessThanOrEqual:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var lessThanOrEqual = lhs.ULong <= rhs.ULong;
                     registers[instruction.ValueIndex] = new Register {Bool = lessThanOrEqual};
                     break;
                 }
                 case InstructionType.FloatLessThanOrEqual:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var lessThanOrEqual = instruction.Value1.Type.Size == 4 ? lhs.Float <= rhs.Float : lhs.Double <= rhs.Double;
                     registers[instruction.ValueIndex] = new Register {Bool = lessThanOrEqual};
                     break;
                 }
                 case InstructionType.PointerAdd:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var pointerType = (PointerType)instruction.Value1.Type;
                     var pointerAdd = lhs.Pointer + (rhs.Integer * (int)pointerType.PointedType.Size);
                     registers[instruction.ValueIndex] = new Register {Pointer = pointerAdd};
@@ -1388,16 +1391,16 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.IntegerAdd:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var add = lhs.Long + rhs.Long;
                     registers[instruction.ValueIndex] = new Register {Long = add};
                     break;
                 }
                 case InstructionType.FloatAdd:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     if (instruction.Value1.Type.Size == 4)
                     {
@@ -1412,8 +1415,8 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.PointerSubtract:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var pointerType = (PointerType)instruction.Value1.Type;
                     var pointerSubtract = lhs.Pointer - (rhs.Integer * (int)pointerType.PointedType.Size);
                     registers[instruction.ValueIndex] = new Register {Pointer = pointerSubtract};
@@ -1421,16 +1424,16 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.IntegerSubtract:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var subtract = lhs.Long - rhs.Long;
                     registers[instruction.ValueIndex] = new Register {Long = subtract};
                     break;
                 }
                 case InstructionType.FloatSubtract:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     if (instruction.Value1.Type.Size == 4)
                     {
@@ -1445,16 +1448,16 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.IntegerMultiply:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var multiply = lhs.Long * rhs.Long;
                     registers[instruction.ValueIndex] = new Register {Long = multiply};
                     break;
                 }
                 case InstructionType.FloatMultiply:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     if (instruction.Value1.Type.Size == 4)
                     {
@@ -1469,24 +1472,24 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.IntegerDivide:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var divide = lhs.Long / rhs.Long;
                     registers[instruction.ValueIndex] = new Register {Long = divide};
                     break;
                 }
                 case InstructionType.UnsignedIntegerDivide:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var divide = lhs.ULong / rhs.ULong;
                     registers[instruction.ValueIndex] = new Register {ULong = divide};
                     break;
                 }
                 case InstructionType.FloatDivide:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var register = new Register();
                     if (instruction.Value1.Type.Size == 4)
                     {
@@ -1501,42 +1504,41 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.IntegerModulus:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var modulus = lhs.Long % rhs.Long;
                     registers[instruction.ValueIndex] = new Register {Long = modulus};
                     break;
                 }
                 case InstructionType.UnsignedIntegerModulus:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var modulus = lhs.ULong % rhs.ULong;
                     registers[instruction.ValueIndex] = new Register {ULong = modulus};
                     break;
                 }
                 case InstructionType.ShiftRight:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var shift = lhs.ULong >> rhs.Integer;
                     registers[instruction.ValueIndex] = new Register {ULong = shift};
                     break;
                 }
                 case InstructionType.ShiftLeft:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var shift = lhs.ULong << rhs.Integer;
                     registers[instruction.ValueIndex] = new Register {ULong = shift};
                     break;
                 }
                 case InstructionType.RotateRight:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var shift = lhs.ULong >> rhs.Integer;
-                    registers[instruction.ValueIndex] = new Register {ULong = shift};
 
                     var maskSize = (int)instruction.Value1.Type.Size * 8;
                     var maskShift = maskSize - rhs.Integer;
@@ -1548,10 +1550,9 @@ public static unsafe class ProgramRunner
                 }
                 case InstructionType.RotateLeft:
                 {
-                    var lhs = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var rhs = GetValue(instruction.Value2, registers, stackPointer, function, arguments);
+                    var lhs = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
+                    var rhs = GetValue(instruction.Value2, registers, stackPointer, allocations, arguments);
                     var shift = lhs.ULong << rhs.Integer;
-                    registers[instruction.ValueIndex] = new Register {ULong = shift};
 
                     var maskSize = (int)instruction.Value1.Type.Size * 8;
                     var maskShift = maskSize - rhs.Integer;
@@ -1573,12 +1574,21 @@ public static unsafe class ProgramRunner
         }
     }
 
-    private static Register GetValue(InstructionValue value, ReadOnlySpan<Register> registers, IntPtr stackPointer, FunctionIR function, ReadOnlySpan<Register> arguments)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Register GetValue(InstructionValue value, ReadOnlySpan<Register> registers, IntPtr stackPointer, ReadOnlySpan<Allocation> allocations, ReadOnlySpan<Register> arguments)
+    {
+        if (value.ValueType == InstructionValueType.Value)
+        {
+            return registers[value.ValueIndex];
+        }
+
+        return GetValueSlow(value, stackPointer, allocations, arguments);
+    }
+
+    private static Register GetValueSlow(InstructionValue value, IntPtr stackPointer, ReadOnlySpan<Allocation> allocations, ReadOnlySpan<Register> arguments)
     {
         switch (value.ValueType)
         {
-            case InstructionValueType.Value:
-                return registers[value.ValueIndex];
             case InstructionValueType.Allocation:
                 if (value.Global)
                 {
@@ -1589,7 +1599,7 @@ public static unsafe class ProgramRunner
                     var globalPointer = Globals[value.ValueIndex];
                     return new Register {Pointer = globalPointer};
                 }
-                var allocation = function.Allocations[value.ValueIndex];
+                var allocation = allocations[value.ValueIndex];
                 var pointer = stackPointer + (int)allocation.Offset;
                 return new Register {Pointer = pointer};
             case InstructionValueType.Argument:
@@ -1611,7 +1621,18 @@ public static unsafe class ProgramRunner
         return new Register();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Register GetConstant(InstructionValue value)
+    {
+        if (value.HasCachedRegister)
+        {
+            return value.CachedRegister;
+        }
+
+        return ComputeAndCacheConstant(value);
+    }
+
+    private static Register ComputeAndCacheConstant(InstructionValue value)
     {
         var register = new Register();
         switch (value.Type.TypeKind)
@@ -1621,11 +1642,12 @@ public static unsafe class ProgramRunner
                 break;
             case TypeKind.Integer:
                 var sourceIntegerType = (PrimitiveAst)value.Type;
-                return GetIntegerValue(value.ConstantValue, sourceIntegerType);
+                register = GetIntegerValue(value.ConstantValue, sourceIntegerType);
+                break;
             case TypeKind.Enum:
                 var enumType = (EnumAst)value.Type;
-                sourceIntegerType = enumType.BaseType;
-                return GetIntegerValue(value.ConstantValue, sourceIntegerType);
+                register = GetIntegerValue(value.ConstantValue, enumType.BaseType);
+                break;
             case TypeKind.Float:
                 if (value.Type.Size == 4)
                 {
@@ -1640,11 +1662,14 @@ public static unsafe class ProgramRunner
                 register.Pointer = Allocator.MakeString(value.ConstantString, value.UseRawString);
                 break;
         }
+
+        value.CachedRegister = register;
+        value.HasCachedRegister = true;
         return register;
     }
 
     [SkipLocalsInit]
-    private static Register MakeCall(FunctionIR callingFunction, InstructionValue[] arguments, ReadOnlySpan<Register> registers, IntPtr stackPointer, FunctionIR function, ReadOnlySpan<Register> functionArgs, int externIndex, int fileIndex, uint line, uint column)
+    private static Register MakeCall(FunctionIR callingFunction, InstructionValue[] arguments, ReadOnlySpan<Register> registers, IntPtr stackPointer, ReadOnlySpan<Allocation> allocations, ReadOnlySpan<Register> functionArgs, int externIndex, int fileIndex, uint line, uint column)
     {
         if ((callingFunction.Source.Flags & FunctionFlags.Extern) != 0)
         {
@@ -1654,7 +1679,7 @@ public static unsafe class ProgramRunner
             {
                 functionPointer = callingFunction.FunctionPointer = GetExternFunctionPointer(functionAst);
             }
-            return MakeCallToFunctionPointer(functionPointer, functionAst.ReturnType, arguments, registers, stackPointer, function, functionArgs);
+            return MakeCallToFunctionPointer(functionPointer, functionAst.ReturnType, arguments, registers, stackPointer, allocations, functionArgs);
         }
 
         if ((callingFunction.Source.Flags & FunctionFlags.Compiler) != 0)
@@ -1664,60 +1689,60 @@ public static unsafe class ProgramRunner
             {
                 case "set_linker":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     SetLinker(value.Byte);
                     break;
                 }
                 case "set_executable_name":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     var name = *(String*)value.Pointer;
                     SetExecutableName(name);
                     break;
                 }
                 case "set_output_type_table":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     SetOutputTypeTable(value.Byte);
                     break;
                 }
                 case "set_output_directory":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     var directory = *(String*)value.Pointer;
                     SetOutputDirectory(directory, fileIndex, line, column);
                     break;
                 }
                 case "add_library_directory":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     var directory = *(String*)value.Pointer;
                     AddLibraryDirectory(directory, fileIndex, line, column);
                     break;
                 }
                 case "copy_to_output_directory":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     var file = *(String*)value.Pointer;
                     CopyToOutputDirectory(file, fileIndex, line, column);
                     break;
                 }
                 case "set_output_architecture":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     SetOutputArchitecture(value.Byte);
                     break;
                 }
                 #if _WINDOWS
                 case "set_windows_subsystem":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     Linker.Subsystem = (Linker.WindowsSubsystem)value.Integer;
                     break;
                 }
                 case "add_windows_resource_file":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     var file = *(String*)value.Pointer;
                     AddWindowsResourceFile(file, fileIndex, line, column);
                     break;
@@ -1725,13 +1750,13 @@ public static unsafe class ProgramRunner
                 #endif
                 case "get_current_optimizations":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     *(ReleaseOptimizations*)value.Pointer = BuildSettings.Optimizations;
                     break;
                 }
                 case "set_optimizations":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     BuildSettings.Optimizations = *(ReleaseOptimizations*)value.Pointer;
                     break;
                 }
@@ -1743,7 +1768,7 @@ public static unsafe class ProgramRunner
                     }
                     else
                     {
-                        var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                        var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                         var file = *(String*)value.Pointer;
                         var fileString = Marshal.PtrToStringAnsi(file.Data, (int)file.Length);
                         if (Parser.AddFile(fileString, fileIndex, line, column))
@@ -1761,11 +1786,11 @@ public static unsafe class ProgramRunner
                 }
                 case "report_error":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     var error = *(String*)value.Pointer;
                     var errorString = Marshal.PtrToStringAnsi(error.Data, (int)error.Length);
 
-                    var astPointer = GetValue(arguments[1], registers, stackPointer, function, functionArgs);
+                    var astPointer = GetValue(arguments[1], registers, stackPointer, allocations, functionArgs);
                     if (astPointer.Pointer == IntPtr.Zero)
                     {
                         ErrorReporter.Report(errorString, fileIndex, line, column);
@@ -1796,7 +1821,7 @@ public static unsafe class ProgramRunner
                 {
                     if (Messages.Intercepting)
                     {
-                        var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                        var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                         returnValue.Bool = Messages.GetNextMessage(value.Pointer);
                     }
                     else
@@ -1807,30 +1832,30 @@ public static unsafe class ProgramRunner
                 }
                 case "get_function":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     var name = *(String*)value.Pointer;
                     returnValue.Pointer = GetFunction(name);
                     break;
                 }
                 case "insert_code":
                 {
-                    var functionPointer = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    var value = GetValue(arguments[1], registers, stackPointer, function, functionArgs);
+                    var functionPointer = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
+                    var value = GetValue(arguments[1], registers, stackPointer, allocations, functionArgs);
                     var code = *(String*)value.Pointer;
                     InsertCode(functionPointer.Pointer, code, fileIndex, line, column);
                     break;
                 }
                 case "add_code":
                 {
-                    var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
+                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
                     var code = *(String*)value.Pointer;
                     AddCode(code, fileIndex, line, column);
                     break;
                 }
                 case "set_global_variable_value":
                 {
-                    var variablePointer = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    var codeValue = GetValue(arguments[1], registers, stackPointer, function, functionArgs);
+                    var variablePointer = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
+                    var codeValue = GetValue(arguments[1], registers, stackPointer, allocations, functionArgs);
                     var code = *(String*)codeValue.Pointer;
                     SetGlobalVariableValue(variablePointer.Pointer, code, fileIndex, line, column);
                     break;
@@ -1846,7 +1871,7 @@ public static unsafe class ProgramRunner
             Span<Register> args = stackalloc Register[arguments.Length];
             for (var i = 0; i < arguments.Length; i++)
             {
-                args[i] = GetValue(arguments[i], registers, stackPointer, function, functionArgs);
+                args[i] = GetValue(arguments[i], registers, stackPointer, allocations, functionArgs);
             }
 
             return ExecuteFunction(callingFunction, args);
@@ -2010,13 +2035,13 @@ public static unsafe class ProgramRunner
     }
 
     [SkipLocalsInit]
-    private static Register MakeCallToFunctionPointer(IntPtr functionPointer, IType returnedType, InstructionValue[] arguments, ReadOnlySpan<Register> registers, IntPtr stackPointer, FunctionIR function, ReadOnlySpan<Register> functionArgs)
+    private static Register MakeCallToFunctionPointer(IntPtr functionPointer, IType returnedType, InstructionValue[] arguments, ReadOnlySpan<Register> registers, IntPtr stackPointer, ReadOnlySpan<Allocation> allocations, ReadOnlySpan<Register> functionArgs)
     {
         var argCount = arguments.Length;
         Span<Register> args = stackalloc Register[argCount];
         for (var i = 0; i < argCount; i++)
         {
-            args[i] = GetValue(arguments[i], registers, stackPointer, function, functionArgs);
+            args[i] = GetValue(arguments[i], registers, stackPointer, allocations, functionArgs);
         }
 
         if (ManagedFunctionPointers.TryGetValue(functionPointer, out var managedFunction))
@@ -2070,7 +2095,7 @@ public static unsafe class ProgramRunner
     }
 
     [SkipLocalsInit]
-    private static void ExecuteInlineAssembly(AssemblyAst assembly, Instruction instruction, ReadOnlySpan<Register> registers, IntPtr stackPointer, FunctionIR function, ReadOnlySpan<Register> arguments)
+    private static void ExecuteInlineAssembly(AssemblyAst assembly, Instruction instruction, ReadOnlySpan<Register> registers, IntPtr stackPointer, ReadOnlySpan<Allocation> allocations, ReadOnlySpan<Register> arguments)
     {
         if (assembly.CompiledStub == IntPtr.Zero)
         {
@@ -2084,11 +2109,11 @@ public static unsafe class ProgramRunner
 
         for (var i = 0; i < inCount; i++)
         {
-            inValues[i] = GetValue(instruction.Value1.Values[i], registers, stackPointer, function, arguments).ULong;
+            inValues[i] = GetValue(instruction.Value1.Values[i], registers, stackPointer, allocations, arguments).ULong;
         }
         for (var i = 0; i < outCount; i++)
         {
-            outPointers[i] = GetValue(instruction.Value2.Values[i], registers, stackPointer, function, arguments).ULong;
+            outPointers[i] = GetValue(instruction.Value2.Values[i], registers, stackPointer, allocations, arguments).ULong;
         }
 
         ((delegate* unmanaged<ulong*, ulong*, void>)assembly.CompiledStub)(inValues, outPointers);
