@@ -8,6 +8,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace ol;
 
@@ -121,41 +122,41 @@ public static unsafe class ProgramRunner
         {
             case InstructionValueType.Value:
                 var globalPointer = Globals[value.ValueIndex];
-                Marshal.StructureToPtr(globalPointer, pointer, false);
+                *(IntPtr*)pointer = globalPointer;
                 break;
             case InstructionValueType.Constant:
                 var constant = GetConstant(value);
                 switch (value.Type.TypeKind)
                 {
                     case TypeKind.Boolean:
-                        Marshal.StructureToPtr(constant.Bool, pointer, false);
+                        *(byte*)pointer = constant.Byte;
                         break;
                     case TypeKind.Integer:
                     case TypeKind.Enum:
                         switch (value.Type.Size)
                         {
                             case 1:
-                                Marshal.StructureToPtr(constant.Byte, pointer, false);
+                                *(byte*)pointer = constant.Byte;
                                 break;
                             case 2:
-                                Marshal.StructureToPtr(constant.UShort, pointer, false);
+                                *(ushort*)pointer = constant.UShort;
                                 break;
                             case 4:
-                                Marshal.StructureToPtr(constant.UInteger, pointer, false);
+                                *(uint*)pointer = constant.UInteger;
                                 break;
                             case 8:
-                                Marshal.StructureToPtr(constant.ULong, pointer, false);
+                                *(ulong*)pointer = constant.ULong;
                                 break;
                         }
                         break;
                     case TypeKind.Float:
                         if (value.Type.Size == 4)
                         {
-                            Marshal.StructureToPtr(constant.Float, pointer, false);
+                            *(float*)pointer = constant.Float;
                         }
                         else
                         {
-                            Marshal.StructureToPtr(constant.Double, pointer, false);
+                            *(double*)pointer = constant.Double;
                         }
                         break;
                     case TypeKind.String:
@@ -164,7 +165,7 @@ public static unsafe class ProgramRunner
                 }
                 break;
             case InstructionValueType.Null:
-                Marshal.StructureToPtr(IntPtr.Zero, pointer, false);
+                *(IntPtr*)pointer = IntPtr.Zero;
                 break;
             case InstructionValueType.ConstantStruct:
                 var structDef = (StructAst)value.Type;
@@ -241,7 +242,7 @@ public static unsafe class ProgramRunner
         try
         {
             var returnRegister = ExecuteFunction(function);
-            var code = Marshal.PtrToStructure<String>(returnRegister.Pointer);
+            var code = *(String*)returnRegister.Pointer;
             return Marshal.PtrToStringAnsi(code.Data, (int)code.Length);
         }
         catch (Exception e)
@@ -422,7 +423,7 @@ public static unsafe class ProgramRunner
         }
 
         var codeString = Marshal.PtrToStringAnsi(code.Data, (int)code.Length);
-        var function = Marshal.PtrToStructure<Messages.Function>(functionPointer);
+        var function = *(Messages.Function*)functionPointer;
 
         var handle = GCHandle.FromIntPtr(function.Source);
         var functionDef = handle.Target as IFunction;
@@ -470,7 +471,7 @@ public static unsafe class ProgramRunner
         }
 
         var codeString = Marshal.PtrToStringAnsi(code.Data, (int)code.Length);
-        var globalVariable = Marshal.PtrToStructure<Messages.GlobalVariable>(variablePointer);
+        var globalVariable = *(Messages.GlobalVariable*)variablePointer;
 
         var handle = GCHandle.FromIntPtr(globalVariable.Source);
         var variable = handle.Target as DeclarationAst;
@@ -492,7 +493,11 @@ public static unsafe class ProgramRunner
         {
             if (function.Writing == 1)
             {
-                while (!function.Written);
+                var spinWait = new SpinWait();
+                while (!function.Written)
+                {
+                    spinWait.SpinOnce();
+                }
             }
             else if (function.Source is FunctionAst functionAst)
             {
@@ -579,43 +584,42 @@ public static unsafe class ProgramRunner
                     switch (instruction.LoadType.TypeKind)
                     {
                         case TypeKind.Boolean:
-                            var rawValue = Marshal.PtrToStructure<byte>(pointer.Pointer);
-                            register.Bool = Convert.ToBoolean(rawValue);
+                            register.Bool = *(byte*)pointer.Pointer != 0;
                             break;
                         case TypeKind.Integer:
                         case TypeKind.Enum:
                             switch (instruction.LoadType.Size)
                             {
                                 case 1:
-                                    register.Byte = Marshal.PtrToStructure<byte>(pointer.Pointer);
+                                    register.Byte = *(byte*)pointer.Pointer;
                                     break;
                                 case 2:
-                                    register.UShort = Marshal.PtrToStructure<ushort>(pointer.Pointer);
+                                    register.UShort = *(ushort*)pointer.Pointer;
                                     break;
                                 case 4:
-                                    register.UInteger = Marshal.PtrToStructure<uint>(pointer.Pointer);
+                                    register.UInteger = *(uint*)pointer.Pointer;
                                     break;
                                 case 8:
-                                    register.ULong = Marshal.PtrToStructure<ulong>(pointer.Pointer);
+                                    register.ULong = *(ulong*)pointer.Pointer;
                                     break;
                             }
                             break;
                         case TypeKind.Type:
-                            register.UInteger = Marshal.PtrToStructure<uint>(pointer.Pointer);
+                            register.UInteger = *(uint*)pointer.Pointer;
                             break;
                         case TypeKind.Float:
                             if (instruction.LoadType.Size == 4)
                             {
-                                register.Float = Marshal.PtrToStructure<float>(pointer.Pointer);
+                                register.Float = *(float*)pointer.Pointer;
                             }
                             else
                             {
-                                register.Double = Marshal.PtrToStructure<double>(pointer.Pointer);
+                                register.Double = *(double*)pointer.Pointer;
                             }
                             break;
                         case TypeKind.Pointer:
                         case TypeKind.Interface:
-                            register.Pointer = Marshal.ReadIntPtr(pointer.Pointer);
+                            register.Pointer = *(IntPtr*)pointer.Pointer;
                             break;
                         case TypeKind.String:
                         case TypeKind.Array:
@@ -634,7 +638,7 @@ public static unsafe class ProgramRunner
                 case InstructionType.LoadPointer:
                 {
                     var pointer = GetValue(instruction.Value1, registers, stackPointer, function, arguments);
-                    var loadedPointer = Marshal.ReadIntPtr(pointer.Pointer);
+                    var loadedPointer = *(IntPtr*)pointer.Pointer;
                     registers[instruction.ValueIndex] = new Register {Pointer = loadedPointer};
                     break;
                 }
@@ -646,43 +650,43 @@ public static unsafe class ProgramRunner
                     switch (instruction.Value2.Type.TypeKind)
                     {
                         case TypeKind.Boolean:
-                            Marshal.StructureToPtr(value.Byte, pointer.Pointer, false);
+                            *(byte*)pointer.Pointer = value.Byte;
                             break;
                         case TypeKind.Integer:
                         case TypeKind.Enum:
                             switch (instruction.Value2.Type.Size)
                             {
                                 case 1:
-                                    Marshal.StructureToPtr(value.Byte, pointer.Pointer, false);
+                                    *(byte*)pointer.Pointer = value.Byte;
                                     break;
                                 case 2:
-                                    Marshal.StructureToPtr(value.UShort, pointer.Pointer, false);
+                                    *(ushort*)pointer.Pointer = value.UShort;
                                     break;
                                 case 4:
-                                    Marshal.StructureToPtr(value.UInteger, pointer.Pointer, false);
+                                    *(uint*)pointer.Pointer = value.UInteger;
                                     break;
                                 case 8:
-                                    Marshal.StructureToPtr(value.ULong, pointer.Pointer, false);
+                                    *(ulong*)pointer.Pointer = value.ULong;
                                     break;
                             }
                             break;
                         case TypeKind.Type:
-                            Marshal.StructureToPtr(value.UInteger, pointer.Pointer, false);
+                            *(uint*)pointer.Pointer = value.UInteger;
                             break;
                         case TypeKind.Float:
                             if (instruction.Value2.Type.Size == 4)
                             {
-                                Marshal.StructureToPtr(value.Float, pointer.Pointer, false);
+                                *(float*)pointer.Pointer = value.Float;
                             }
                             else
                             {
-                                Marshal.StructureToPtr(value.Double, pointer.Pointer, false);
+                                *(double*)pointer.Pointer = value.Double;
                             }
                             break;
                         case TypeKind.Pointer:
                         case TypeKind.Interface:
                         case TypeKind.Function:
-                            Marshal.StructureToPtr(value.Pointer, pointer.Pointer, false);
+                            *(IntPtr*)pointer.Pointer = value.Pointer;
                             break;
                         case TypeKind.String:
                         case TypeKind.Array:
@@ -1217,7 +1221,7 @@ public static unsafe class ProgramRunner
 
                     var size = instruction.LoadType.Size * length.Long;
                     var (arrayPointer, arrayCursor, arrayBlock) = Allocator.StackAllocate((int)size);
-                    Marshal.StructureToPtr(arrayPointer, pointer.Pointer, false);
+                    *(IntPtr*)pointer.Pointer = arrayPointer;
 
                     if (arrayBlock != stackBlock)
                     {
@@ -1773,7 +1777,11 @@ public static unsafe class ProgramRunner
         if ((callingFunction.Source.Flags & FunctionFlags.Extern) != 0)
         {
             var functionAst = (FunctionAst)callingFunction.Source;
-            var functionPointer = GetExternFunctionPointer(functionAst);
+            var functionPointer = callingFunction.FunctionPointer;
+            if (functionPointer == IntPtr.Zero)
+            {
+                functionPointer = callingFunction.FunctionPointer = GetExternFunctionPointer(functionAst);
+            }
             return MakeCallToFunctionPointer(functionPointer, functionAst.ReturnType, arguments, registers, stackPointer, function, functionArgs);
         }
 
@@ -1791,7 +1799,7 @@ public static unsafe class ProgramRunner
                 case "set_executable_name":
                 {
                     var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    var name = Marshal.PtrToStructure<String>(value.Pointer);
+                    var name = *(String*)value.Pointer;
                     SetExecutableName(name);
                     break;
                 }
@@ -1804,21 +1812,21 @@ public static unsafe class ProgramRunner
                 case "set_output_directory":
                 {
                     var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    var directory = Marshal.PtrToStructure<String>(value.Pointer);
+                    var directory = *(String*)value.Pointer;
                     SetOutputDirectory(directory, fileIndex, line, column);
                     break;
                 }
                 case "add_library_directory":
                 {
                     var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    var directory = Marshal.PtrToStructure<String>(value.Pointer);
+                    var directory = *(String*)value.Pointer;
                     AddLibraryDirectory(directory, fileIndex, line, column);
                     break;
                 }
                 case "copy_to_output_directory":
                 {
                     var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    var file = Marshal.PtrToStructure<String>(value.Pointer);
+                    var file = *(String*)value.Pointer;
                     CopyToOutputDirectory(file, fileIndex, line, column);
                     break;
                 }
@@ -1838,7 +1846,7 @@ public static unsafe class ProgramRunner
                 case "add_windows_resource_file":
                 {
                     var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    var file = Marshal.PtrToStructure<String>(value.Pointer);
+                    var file = *(String*)value.Pointer;
                     AddWindowsResourceFile(file, fileIndex, line, column);
                     break;
                 }
@@ -1846,13 +1854,13 @@ public static unsafe class ProgramRunner
                 case "get_current_optimizations":
                 {
                     var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    Marshal.StructureToPtr<ReleaseOptimizations>(BuildSettings.Optimizations, value.Pointer, false);
+                    *(ReleaseOptimizations*)value.Pointer = BuildSettings.Optimizations;
                     break;
                 }
                 case "set_optimizations":
                 {
                     var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    BuildSettings.Optimizations = Marshal.PtrToStructure<ReleaseOptimizations>(value.Pointer);
+                    BuildSettings.Optimizations = *(ReleaseOptimizations*)value.Pointer;
                     break;
                 }
                 case "add_source_file":
@@ -1864,7 +1872,7 @@ public static unsafe class ProgramRunner
                     else
                     {
                         var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                        var file = Marshal.PtrToStructure<String>(value.Pointer);
+                        var file = *(String*)value.Pointer;
                         var fileString = Marshal.PtrToStringAnsi(file.Data, (int)file.Length);
                         if (Parser.AddFile(fileString, fileIndex, line, column))
                         {
@@ -1882,7 +1890,7 @@ public static unsafe class ProgramRunner
                 case "report_error":
                 {
                     var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    var error = Marshal.PtrToStructure<String>(value.Pointer);
+                    var error = *(String*)value.Pointer;
                     var errorString = Marshal.PtrToStringAnsi(error.Data, (int)error.Length);
 
                     var astPointer = GetValue(arguments[1], registers, stackPointer, function, functionArgs);
@@ -1892,7 +1900,7 @@ public static unsafe class ProgramRunner
                     }
                     else
                     {
-                        var ast = Marshal.PtrToStructure<Messages.CompilerAst>(astPointer.Pointer);
+                        var ast = *(Messages.CompilerAst*)astPointer.Pointer;
                         var fileString = Marshal.PtrToStringAnsi(ast.File.Data, (int)ast.File.Length);
                         ErrorReporter.Report(errorString, fileString, ast.Line, ast.Column);
                     }
@@ -1928,7 +1936,7 @@ public static unsafe class ProgramRunner
                 case "get_function":
                 {
                     var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    var name = Marshal.PtrToStructure<String>(value.Pointer);
+                    var name = *(String*)value.Pointer;
                     returnValue.Pointer = GetFunction(name);
                     break;
                 }
@@ -1936,14 +1944,14 @@ public static unsafe class ProgramRunner
                 {
                     var functionPointer = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
                     var value = GetValue(arguments[1], registers, stackPointer, function, functionArgs);
-                    var code = Marshal.PtrToStructure<String>(value.Pointer);
+                    var code = *(String*)value.Pointer;
                     InsertCode(functionPointer.Pointer, code, fileIndex, line, column);
                     break;
                 }
                 case "add_code":
                 {
                     var value = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
-                    var code = Marshal.PtrToStructure<String>(value.Pointer);
+                    var code = *(String*)value.Pointer;
                     AddCode(code, fileIndex, line, column);
                     break;
                 }
@@ -1951,7 +1959,7 @@ public static unsafe class ProgramRunner
                 {
                     var variablePointer = GetValue(arguments[0], registers, stackPointer, function, functionArgs);
                     var codeValue = GetValue(arguments[1], registers, stackPointer, function, functionArgs);
-                    var code = Marshal.PtrToStructure<String>(codeValue.Pointer);
+                    var code = *(String*)codeValue.Pointer;
                     SetGlobalVariableValue(variablePointer.Pointer, code, fileIndex, line, column);
                     break;
                 }
@@ -2359,11 +2367,7 @@ public static unsafe class ProgramRunner
     {
         if (length <= 0) return;
 
-        var bytes = new byte[length];
-        fixed (byte* bytePointer = &bytes[0])
-        {
-            Buffer.MemoryCopy(bytePointer, pointer.ToPointer(), length, length);
-        }
+        NativeMemory.Clear(pointer.ToPointer(), (nuint)length);
     }
 
     private const string Libc = "c";

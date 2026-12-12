@@ -164,13 +164,9 @@ public static unsafe class Allocator
         var pointer = Allocate(value.Length + 1);
         var bytePointer = (byte*)pointer;
 
-        if (value != string.Empty)
+        if (value.Length > 0)
         {
-            var stringBytes = Encoding.ASCII.GetBytes(value);
-            fixed (byte* p = &stringBytes[0])
-            {
-                Buffer.MemoryCopy(p, bytePointer, value.Length, value.Length);
-            }
+            Encoding.ASCII.GetBytes(value.AsSpan(), new Span<byte>(bytePointer, value.Length));
         }
         bytePointer[value.Length] = 0;
 

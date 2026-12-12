@@ -16,7 +16,7 @@ public static class Program
 public class FunctionIR
 {
     public int Writing;
-    public bool Written { get; set; }
+    public volatile bool Written;
     public bool Executing { get; set; }
     public uint StackSize { get; set; }
     public int ValueCount { get; set; }
