@@ -1914,7 +1914,8 @@ public static unsafe class ProgramRunner
                     }
                     else
                     {
-                        Messages.Intercepting = returnValue.Bool = true;
+                        Messages.StartIntercepting();
+                        returnValue.Bool = true;
                         ThreadPool.ReleaseRunExecuting();
                     }
                     break;

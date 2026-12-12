@@ -170,9 +170,10 @@ public static unsafe class Messages
     private static readonly ConcurrentQueue<QueuedMessage> MessageQueue = new();
     private static readonly Semaphore MessageWaitMutex = new(0, int.MaxValue);
     private static readonly Semaphore MessageReceiveMutex = new(0, int.MaxValue);
+    private static readonly ManualResetEventSlim InterceptingDoneEvent = new(true);
 
-    private static bool _completed;
-    public static bool Intercepting;
+    private static int _completed;
+    public static volatile bool Intercepting;
 
     public static void Submit(MessageType type) => Enqueue(type, null, null);
 
@@ -192,7 +193,7 @@ public static unsafe class Messages
 
     private static void Enqueue(MessageType type, object ast, string name)
     {
-        if (ErrorReporter.Errors.Count > 0 || _completed) return;
+        if (ErrorReporter.Errors.Count > 0 || Volatile.Read(ref _completed) != 0) return;
 
         var waitForNext = Intercepting && ThreadPool.RunThreadId != Environment.CurrentManagedThreadId;
 
@@ -445,16 +446,50 @@ public static unsafe class Messages
         return pointer;
     }
 
+    public static void StartIntercepting()
+    {
+        InterceptingDoneEvent.Reset();
+        Intercepting = true;
+    }
+
+    public static void StopIntercepting()
+    {
+        Intercepting = false;
+
+        if (_waitingForNext)
+        {
+            _waitingForNext = false;
+            MessageReceiveMutex.Release();
+        }
+
+        while (MessageQueue.TryDequeue(out var remaining))
+        {
+            if (remaining.WaitForNext)
+            {
+                MessageReceiveMutex.Release();
+            }
+        }
+
+        InterceptingDoneEvent.Set();
+    }
+
+    public static void WaitForIntercepting()
+    {
+        InterceptingDoneEvent.Wait();
+    }
+
     public static void CompleteAndWait()
     {
         Completed();
-        while (Intercepting);
+        WaitForIntercepting();
     }
 
     public static void Completed()
     {
-        MessageWaitMutex.Release();
-        _completed = true;
+        if (Interlocked.Exchange(ref _completed, 1) == 0)
+        {
+            MessageWaitMutex.Release();
+        }
     }
 
     private static bool _waitingForNext;

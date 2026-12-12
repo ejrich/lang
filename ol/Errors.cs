@@ -73,7 +73,7 @@ public static class ErrorReporter
     {
         if (Errors.Count > 0)
         {
-            while (Messages.Intercepting);
+            Messages.WaitForIntercepting();
 
             Console.WriteLine($"{Errors.Count} compilation error(s):\n");
 

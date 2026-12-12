@@ -62,7 +62,7 @@ public static class ThreadPool
 
                 if (Messages.Intercepting)
                 {
-                    Messages.Intercepting = false;
+                    Messages.StopIntercepting();
                 }
                 else
                 {
