@@ -43,6 +43,7 @@ public static class ProgramIRBuilder
         functionIR.Allocations = new();
         functionIR.Pointers = new();
         functionIR.Instructions = new();
+        functionIR.HasLoop = false;
         functionIR.BasicBlocks = new();
 
         if (function.Name == "__start")
@@ -100,6 +101,7 @@ public static class ProgramIRBuilder
         functionIR.Allocations = new();
         functionIR.Pointers = new();
         functionIR.Instructions = new();
+        functionIR.HasLoop = false;
         functionIR.BasicBlocks = new();
 
         AddBasicBlock(functionIR);
@@ -1449,6 +1451,8 @@ public static class ProgramIRBuilder
 
     private static (BasicBlock, BasicBlock) BeginWhile(FunctionIR function, IAst condition, IScope scope)
     {
+        function.HasLoop = true;
+
         // Create a block for the condition expression and then jump to the following
         var conditionBlock = function.BasicBlocks[^1];
         if (conditionBlock.Location < function.Instructions.Count)
@@ -1627,6 +1631,8 @@ public static class ProgramIRBuilder
 
     private static void FinishEachBody(FunctionIR function, EachAst each, int instructionCount, IType indexType, InstructionValue indexValue, InstructionValue indexVariable, int conditionJumpIndex, BasicBlock conditionBlock, BasicBlock eachBodyBlock, BasicBlock eachIncrementBlock, BasicBlock afterBlock)
     {
+        function.HasLoop = true;
+
         var currentBlock = function.BasicBlocks[^1];
         if (currentBlock.Location < function.Instructions.Count)
         {

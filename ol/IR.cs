@@ -29,6 +29,10 @@ public class FunctionIR
     public List<Instruction> Instructions { get; set; }
     public List<BasicBlock> BasicBlocks { get; set; }
     public IntPtr FunctionPointer { get; set; }
+    public CompiledFunction CompiledFunction;
+    public int ExecutionCount;
+    public byte JitState; // 0 = not compiled, 1 = compiled, 2 = bailout
+    public bool HasLoop;
 }
 
 public class GlobalVariable

@@ -4,3 +4,4 @@ perforce_client_suffix=-lang
 
 - Commands
 F8=dotnet build --no-restore
+Shift+F8=dotnet build -c Release --no-restore

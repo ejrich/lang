@@ -38,6 +38,7 @@ public static unsafe class ProgramRunner
     private static readonly Dictionary<IntPtr, FunctionIR> ManagedFunctionPointers = new();
     private static readonly Dictionary<ulong, NativeCallThunk> NativeCallThunks = new();
     private static readonly Dictionary<string, NativeCallThunk> LargeNativeCallThunks = new();
+    private static readonly List<NativeCallThunk> JitNativeThunks = new();
     private static readonly List<IntPtr> Globals = new();
     #if _LINUX
     private static readonly IntPtr EnvironmentVariablesPointer;
@@ -444,6 +445,9 @@ public static unsafe class ProgramRunner
                     var functionIR = Program.Functions[functionDef.FunctionIndex];
                     functionIR.Writing = 0;
                     functionIR.Written = false;
+                    functionIR.CompiledFunction = null;
+                    functionIR.JitState = 0;
+                    functionIR.ExecutionCount = 0;
                     if (functionDef is FunctionAst functionAst)
                     {
                         ProgramIRBuilder.QueueBuildFunction(functionAst);
@@ -520,6 +524,35 @@ public static unsafe class ProgramRunner
                     TypeChecker.VerifyOperatorOverload(overload, false);
                 }
                 ProgramIRBuilder.BuildOperatorOverload(overload);
+            }
+        }
+
+        if (function.JitState == 0)
+        {
+            var count = ++function.ExecutionCount;
+            if (count >= 4 || (count == 1 && function.HasLoop))
+            {
+                var compiled = ProgramJit.TryCompile(function);
+                if (compiled != null)
+                {
+                    function.CompiledFunction = compiled;
+                    function.JitState = 1;
+                }
+                else
+                {
+                    function.JitState = 2;
+                }
+            }
+        }
+
+        if (function.JitState == 1)
+        {
+            function.Executing = true;
+            fixed (Register* argsPtr = arguments)
+            {
+                var result = function.CompiledFunction(argsPtr);
+                function.Executing = false;
+                return result;
             }
         }
 
@@ -1622,7 +1655,7 @@ public static unsafe class ProgramRunner
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Register GetConstant(InstructionValue value)
+    internal static Register GetConstant(InstructionValue value)
     {
         if (value.HasCachedRegister)
         {
@@ -1684,187 +1717,12 @@ public static unsafe class ProgramRunner
 
         if ((callingFunction.Source.Flags & FunctionFlags.Compiler) != 0)
         {
-            var returnValue = new Register();
-            switch (callingFunction.Source.Name)
+            Span<Register> args = stackalloc Register[arguments.Length];
+            for (var i = 0; i < arguments.Length; i++)
             {
-                case "set_linker":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    SetLinker(value.Byte);
-                    break;
-                }
-                case "set_executable_name":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    var name = *(String*)value.Pointer;
-                    SetExecutableName(name);
-                    break;
-                }
-                case "set_output_type_table":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    SetOutputTypeTable(value.Byte);
-                    break;
-                }
-                case "set_output_directory":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    var directory = *(String*)value.Pointer;
-                    SetOutputDirectory(directory, fileIndex, line, column);
-                    break;
-                }
-                case "add_library_directory":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    var directory = *(String*)value.Pointer;
-                    AddLibraryDirectory(directory, fileIndex, line, column);
-                    break;
-                }
-                case "copy_to_output_directory":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    var file = *(String*)value.Pointer;
-                    CopyToOutputDirectory(file, fileIndex, line, column);
-                    break;
-                }
-                case "set_output_architecture":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    SetOutputArchitecture(value.Byte);
-                    break;
-                }
-                #if _WINDOWS
-                case "set_windows_subsystem":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    Linker.Subsystem = (Linker.WindowsSubsystem)value.Integer;
-                    break;
-                }
-                case "add_windows_resource_file":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    var file = *(String*)value.Pointer;
-                    AddWindowsResourceFile(file, fileIndex, line, column);
-                    break;
-                }
-                #endif
-                case "get_current_optimizations":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    *(ReleaseOptimizations*)value.Pointer = BuildSettings.Optimizations;
-                    break;
-                }
-                case "set_optimizations":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    BuildSettings.Optimizations = *(ReleaseOptimizations*)value.Pointer;
-                    break;
-                }
-                case "add_source_file":
-                {
-                    if (Messages.Intercepting)
-                    {
-                        ErrorReporter.Report("Must call add_source_file before intercept_compiler_messages", fileIndex, line, column);
-                    }
-                    else
-                    {
-                        var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                        var file = *(String*)value.Pointer;
-                        var fileString = Marshal.PtrToStringAnsi(file.Data, (int)file.Length);
-                        if (Parser.AddFile(fileString, fileIndex, line, column))
-                        {
-                            ThreadPool.CompleteWork(ThreadPool.ParseQueue);
-                            TypeChecker.ClearDirectiveQueue();
-                        }
-                    }
-                    break;
-                }
-                case "get_compiler_working_directory":
-                {
-                    returnValue.Pointer = Allocator.MakeString(BuildSettings.Path, false);
-                    break;
-                }
-                case "report_error":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    var error = *(String*)value.Pointer;
-                    var errorString = Marshal.PtrToStringAnsi(error.Data, (int)error.Length);
-
-                    var astPointer = GetValue(arguments[1], registers, stackPointer, allocations, functionArgs);
-                    if (astPointer.Pointer == IntPtr.Zero)
-                    {
-                        ErrorReporter.Report(errorString, fileIndex, line, column);
-                    }
-                    else
-                    {
-                        var ast = *(Messages.CompilerAst*)astPointer.Pointer;
-                        var fileString = Marshal.PtrToStringAnsi(ast.File.Data, (int)ast.File.Length);
-                        ErrorReporter.Report(errorString, fileString, ast.Line, ast.Column);
-                    }
-                    break;
-                }
-                case "intercept_compiler_messages":
-                {
-                    if (Messages.Intercepting)
-                    {
-                        returnValue.Bool = false;
-                    }
-                    else
-                    {
-                        Messages.StartIntercepting();
-                        returnValue.Bool = true;
-                        ThreadPool.ReleaseRunExecuting();
-                    }
-                    break;
-                }
-                case "get_next_compiler_message":
-                {
-                    if (Messages.Intercepting)
-                    {
-                        var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                        returnValue.Bool = Messages.GetNextMessage(value.Pointer);
-                    }
-                    else
-                    {
-                        ErrorReporter.Report("Must call intercept_compiler_messages successfully before get_next_compiler_message", fileIndex, line, column);
-                    }
-                    break;
-                }
-                case "get_function":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    var name = *(String*)value.Pointer;
-                    returnValue.Pointer = GetFunction(name);
-                    break;
-                }
-                case "insert_code":
-                {
-                    var functionPointer = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    var value = GetValue(arguments[1], registers, stackPointer, allocations, functionArgs);
-                    var code = *(String*)value.Pointer;
-                    InsertCode(functionPointer.Pointer, code, fileIndex, line, column);
-                    break;
-                }
-                case "add_code":
-                {
-                    var value = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    var code = *(String*)value.Pointer;
-                    AddCode(code, fileIndex, line, column);
-                    break;
-                }
-                case "set_global_variable_value":
-                {
-                    var variablePointer = GetValue(arguments[0], registers, stackPointer, allocations, functionArgs);
-                    var codeValue = GetValue(arguments[1], registers, stackPointer, allocations, functionArgs);
-                    var code = *(String*)codeValue.Pointer;
-                    SetGlobalVariableValue(variablePointer.Pointer, code, fileIndex, line, column);
-                    break;
-                }
-                default:
-                    ErrorReporter.Report($"Undefined compiler function '{callingFunction.Source.Name}'", callingFunction.Source);
-                    break;
+                args[i] = GetValue(arguments[i], registers, stackPointer, allocations, functionArgs);
             }
-            return returnValue;
+            return ExecuteCompilerFunction(callingFunction, args, fileIndex, line, column);
         }
 
         {
@@ -1878,7 +1736,252 @@ public static unsafe class ProgramRunner
         }
     }
 
-    private enum CallTypeKind : byte
+    private static Register ExecuteCompilerFunction(FunctionIR callingFunction, ReadOnlySpan<Register> args, int fileIndex, uint line, uint column)
+    {
+        var returnValue = new Register();
+        switch (callingFunction.Source.Name)
+        {
+            case "set_linker":
+            {
+                SetLinker(args[0].Byte);
+                break;
+            }
+            case "set_executable_name":
+            {
+                var name = *(String*)args[0].Pointer;
+                SetExecutableName(name);
+                break;
+            }
+            case "set_output_type_table":
+            {
+                SetOutputTypeTable(args[0].Byte);
+                break;
+            }
+            case "set_output_directory":
+            {
+                var directory = *(String*)args[0].Pointer;
+                SetOutputDirectory(directory, fileIndex, line, column);
+                break;
+            }
+            case "add_library_directory":
+            {
+                var directory = *(String*)args[0].Pointer;
+                AddLibraryDirectory(directory, fileIndex, line, column);
+                break;
+            }
+            case "copy_to_output_directory":
+            {
+                var file = *(String*)args[0].Pointer;
+                CopyToOutputDirectory(file, fileIndex, line, column);
+                break;
+            }
+            case "set_output_architecture":
+            {
+                SetOutputArchitecture(args[0].Byte);
+                break;
+            }
+            #if _WINDOWS
+            case "set_windows_subsystem":
+            {
+                Linker.Subsystem = (Linker.WindowsSubsystem)args[0].Integer;
+                break;
+            }
+            case "add_windows_resource_file":
+            {
+                var file = *(String*)args[0].Pointer;
+                AddWindowsResourceFile(file, fileIndex, line, column);
+                break;
+            }
+            #endif
+            case "get_current_optimizations":
+            {
+                *(ReleaseOptimizations*)args[0].Pointer = BuildSettings.Optimizations;
+                break;
+            }
+            case "set_optimizations":
+            {
+                BuildSettings.Optimizations = *(ReleaseOptimizations*)args[0].Pointer;
+                break;
+            }
+            case "add_source_file":
+            {
+                if (Messages.Intercepting)
+                {
+                    ErrorReporter.Report("Must call add_source_file before intercept_compiler_messages", fileIndex, line, column);
+                }
+                else
+                {
+                    var file = *(String*)args[0].Pointer;
+                    var fileString = Marshal.PtrToStringAnsi(file.Data, (int)file.Length);
+                    if (Parser.AddFile(fileString, fileIndex, line, column))
+                    {
+                        ThreadPool.CompleteWork(ThreadPool.ParseQueue);
+                        TypeChecker.ClearDirectiveQueue();
+                    }
+                }
+                break;
+            }
+            case "get_compiler_working_directory":
+            {
+                returnValue.Pointer = Allocator.MakeString(BuildSettings.Path, false);
+                break;
+            }
+            case "report_error":
+            {
+                var error = *(String*)args[0].Pointer;
+                var errorString = Marshal.PtrToStringAnsi(error.Data, (int)error.Length);
+
+                var astPointer = args[1];
+                if (astPointer.Pointer == IntPtr.Zero)
+                {
+                    ErrorReporter.Report(errorString, fileIndex, line, column);
+                }
+                else
+                {
+                    var ast = *(Messages.CompilerAst*)astPointer.Pointer;
+                    var fileString = Marshal.PtrToStringAnsi(ast.File.Data, (int)ast.File.Length);
+                    ErrorReporter.Report(errorString, fileString, ast.Line, ast.Column);
+                }
+                break;
+            }
+            case "intercept_compiler_messages":
+            {
+                if (Messages.Intercepting)
+                {
+                    returnValue.Bool = false;
+                }
+                else
+                {
+                    Messages.StartIntercepting();
+                    returnValue.Bool = true;
+                    ThreadPool.ReleaseRunExecuting();
+                }
+                break;
+            }
+            case "get_next_compiler_message":
+            {
+                if (Messages.Intercepting)
+                {
+                    returnValue.Bool = Messages.GetNextMessage(args[0].Pointer);
+                }
+                else
+                {
+                    ErrorReporter.Report("Must call intercept_compiler_messages successfully before get_next_compiler_message", fileIndex, line, column);
+                }
+                break;
+            }
+            case "get_function":
+            {
+                var name = *(String*)args[0].Pointer;
+                returnValue.Pointer = GetFunction(name);
+                break;
+            }
+            case "insert_code":
+            {
+                var code = *(String*)args[1].Pointer;
+                InsertCode(args[0].Pointer, code, fileIndex, line, column);
+                break;
+            }
+            case "add_code":
+            {
+                var code = *(String*)args[0].Pointer;
+                AddCode(code, fileIndex, line, column);
+                break;
+            }
+            case "set_global_variable_value":
+            {
+                var code = *(String*)args[1].Pointer;
+                SetGlobalVariableValue(args[0].Pointer, code, fileIndex, line, column);
+                break;
+            }
+            default:
+                ErrorReporter.Report($"Undefined compiler function '{callingFunction.Source.Name}'", callingFunction.Source);
+                break;
+        }
+        return returnValue;
+    }
+
+    internal static bool TryGetStaticGlobalPointer(int index, out IntPtr pointer)
+    {
+        if (index != _typeTableIndex && index >= 0 && index < Globals.Count)
+        {
+            pointer = Globals[index];
+            return true;
+        }
+        pointer = IntPtr.Zero;
+        return false;
+    }
+
+    internal static IntPtr JitStackAllocate(int size, out int cursor, out MemoryBlock block)
+    {
+        var (pointer, stackCursor, stackBlock) = Allocator.StackAllocate(size);
+        cursor = stackCursor;
+        block = stackBlock;
+        return pointer;
+    }
+
+    internal static IntPtr JitGetGlobal(int index)
+    {
+        if (index == _typeTableIndex)
+        {
+            UpdateTypeTable();
+        }
+        return Globals[index];
+    }
+
+    internal static Register JitCall(int functionIndex, Register* args, int argCount)
+    {
+        var callingFunction = Program.Functions[functionIndex];
+        if (callingFunction.JitState == 1 && callingFunction.Written)
+        {
+            callingFunction.Executing = true;
+            var res = callingFunction.CompiledFunction(args);
+            callingFunction.Executing = false;
+            return res;
+        }
+        return ExecuteFunction(callingFunction, new ReadOnlySpan<Register>(args, argCount));
+    }
+
+    internal static Register JitCallCompiler(int functionIndex, Register* args, int argCount, int fileIndex, uint line, uint column)
+    {
+        return ExecuteCompilerFunction(Program.Functions[functionIndex], new ReadOnlySpan<Register>(args, argCount), fileIndex, line, column);
+    }
+
+    internal static int RegisterNativeCallThunk(IType returnedType, InstructionValue[] arguments)
+    {
+        var thunk = GetOrCreateNativeCallThunk(returnedType, arguments);
+        var index = JitNativeThunks.Count;
+        JitNativeThunks.Add(thunk);
+        return index;
+    }
+
+    internal static IntPtr GetOrResolveExternPointer(FunctionIR callingFunction)
+    {
+        var functionPointer = callingFunction.FunctionPointer;
+        if (functionPointer == IntPtr.Zero)
+        {
+            functionPointer = callingFunction.FunctionPointer = GetExternFunctionPointer((FunctionAst)callingFunction.Source);
+        }
+        return functionPointer;
+    }
+
+    internal static Register JitCallFunctionPointer(IntPtr functionPointer, int thunkIndex, Register* args, int argCount)
+    {
+        if (ManagedFunctionPointers.TryGetValue(functionPointer, out var managedFunction))
+        {
+            if (managedFunction.JitState == 1 && managedFunction.Written)
+            {
+                managedFunction.Executing = true;
+                var res = managedFunction.CompiledFunction(args);
+                managedFunction.Executing = false;
+                return res;
+            }
+            return ExecuteFunction(managedFunction, new ReadOnlySpan<Register>(args, argCount));
+        }
+        return JitNativeThunks[thunkIndex](functionPointer, args);
+    }
+
+    internal enum CallTypeKind : byte
     {
         Void = 0,
         Bool = 1,
@@ -1893,7 +1996,7 @@ public static unsafe class ProgramRunner
 
     private delegate Register NativeCallThunk(IntPtr functionPointer, Register* args);
 
-    private static CallTypeKind GetCallTypeKind(IType type)
+    internal static CallTypeKind GetCallTypeKind(IType type)
     {
         switch (type?.TypeKind)
         {
@@ -1918,7 +2021,7 @@ public static unsafe class ProgramRunner
         }
     }
 
-    private static Type GetNativeType(CallTypeKind kind) => kind switch
+    internal static Type GetNativeType(CallTypeKind kind) => kind switch
     {
         CallTypeKind.Void => typeof(void),
         CallTypeKind.Bool => typeof(bool),
@@ -2034,6 +2137,50 @@ public static unsafe class ProgramRunner
         return dynamicMethod.CreateDelegate<NativeCallThunk>();
     }
 
+    private static NativeCallThunk GetOrCreateNativeCallThunk(IType returnedType, InstructionValue[] arguments)
+    {
+        var argCount = arguments.Length;
+        var returnKind = GetCallTypeKind(returnedType);
+
+        if (argCount <= 14)
+        {
+            ulong key = (ulong)returnKind | ((ulong)argCount << 4);
+            for (var i = 0; i < argCount; i++)
+            {
+                key |= (ulong)GetCallTypeKind(arguments[i].Type) << (8 + i * 4);
+            }
+
+            if (!NativeCallThunks.TryGetValue(key, out var thunk))
+            {
+                Span<CallTypeKind> argKinds = stackalloc CallTypeKind[argCount];
+                for (var i = 0; i < argCount; i++)
+                {
+                    argKinds[i] = GetCallTypeKind(arguments[i].Type);
+                }
+                thunk = NativeCallThunks[key] = CreateNativeCallThunk(returnKind, argKinds);
+            }
+            return thunk;
+        }
+        else
+        {
+            Span<CallTypeKind> argKinds = stackalloc CallTypeKind[argCount];
+            Span<char> keyChars = stackalloc char[argCount + 1];
+            keyChars[0] = (char)('0' + (int)returnKind);
+            for (var i = 0; i < argCount; i++)
+            {
+                var kind = GetCallTypeKind(arguments[i].Type);
+                argKinds[i] = kind;
+                keyChars[i + 1] = (char)('0' + (int)kind);
+            }
+            var key = new string(keyChars);
+            if (!LargeNativeCallThunks.TryGetValue(key, out var thunk))
+            {
+                thunk = LargeNativeCallThunks[key] = CreateNativeCallThunk(returnKind, argKinds);
+            }
+            return thunk;
+        }
+    }
+
     [SkipLocalsInit]
     private static Register MakeCallToFunctionPointer(IntPtr functionPointer, IType returnedType, InstructionValue[] arguments, ReadOnlySpan<Register> registers, IntPtr stackPointer, ReadOnlySpan<Allocation> allocations, ReadOnlySpan<Register> functionArgs)
     {
@@ -2049,44 +2196,7 @@ public static unsafe class ProgramRunner
             return ExecuteFunction(managedFunction, args);
         }
 
-        var returnKind = GetCallTypeKind(returnedType);
-        NativeCallThunk thunk;
-
-        if (argCount <= 14)
-        {
-            ulong key = (ulong)returnKind | ((ulong)argCount << 4);
-            for (var i = 0; i < argCount; i++)
-            {
-                key |= (ulong)GetCallTypeKind(arguments[i].Type) << (8 + i * 4);
-            }
-
-            if (!NativeCallThunks.TryGetValue(key, out thunk))
-            {
-                Span<CallTypeKind> argKinds = stackalloc CallTypeKind[argCount];
-                for (var i = 0; i < argCount; i++)
-                {
-                    argKinds[i] = GetCallTypeKind(arguments[i].Type);
-                }
-                thunk = NativeCallThunks[key] = CreateNativeCallThunk(returnKind, argKinds);
-            }
-        }
-        else
-        {
-            Span<CallTypeKind> argKinds = stackalloc CallTypeKind[argCount];
-            Span<char> keyChars = stackalloc char[argCount + 1];
-            keyChars[0] = (char)('0' + (int)returnKind);
-            for (var i = 0; i < argCount; i++)
-            {
-                var kind = GetCallTypeKind(arguments[i].Type);
-                argKinds[i] = kind;
-                keyChars[i + 1] = (char)('0' + (int)kind);
-            }
-            var key = new string(keyChars);
-            if (!LargeNativeCallThunks.TryGetValue(key, out thunk))
-            {
-                thunk = LargeNativeCallThunks[key] = CreateNativeCallThunk(returnKind, argKinds);
-            }
-        }
+        var thunk = GetOrCreateNativeCallThunk(returnedType, arguments);
 
         fixed (Register* argsPtr = args)
         {
@@ -2700,7 +2810,7 @@ public static unsafe class ProgramRunner
         return register;
     }
 
-    private static IntPtr CreateFunctionPointer(FunctionIR function)
+    internal static IntPtr CreateFunctionPointer(FunctionIR function)
     {
         if (function.FunctionPointer != IntPtr.Zero) return function.FunctionPointer;
 
