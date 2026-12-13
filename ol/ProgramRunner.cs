@@ -440,7 +440,7 @@ public static unsafe class ProgramRunner
             if ((functionDef.Flags & FunctionFlags.Verified) != 0)
             {
                 TypeChecker.VerifyScope(functionDef.Body, functionDef, endIndex: inserted);
-                if (!ErrorReporter.Errors.Any())
+                if (ErrorReporter.Errors.Count == 0)
                 {
                     var functionIR = Program.Functions[functionDef.FunctionIndex];
                     functionIR.Writing = 0;
@@ -1929,6 +1929,7 @@ public static unsafe class ProgramRunner
         return Globals[index];
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static Register JitCall(int functionIndex, Register* args, int argCount)
     {
         var callingFunction = Program.Functions[functionIndex];
@@ -2700,17 +2701,11 @@ public static unsafe class ProgramRunner
     [DllImport(Libc)]
     private static extern IntPtr mmap(IntPtr addr, long length, int prot, int flags, int fd, long offset);
 
-    [DllImport(Libc)]
-    private static extern int munmap(IntPtr addr, long length);
-
     #elif _WINDOWS
     private const string Kernel32 = "kernel32";
 
     [DllImport(Kernel32)]
     private static extern IntPtr VirtualAlloc(IntPtr lpAddress, long dwSize, int flAllocationType, int flProtect);
-
-    [DllImport(Kernel32)]
-    private static extern bool VirtualFree(IntPtr lpAddress, long dwSize, int dwFreeType);
     #endif
 
     private static IntPtr GetExternFunctionPointer(FunctionAst function)

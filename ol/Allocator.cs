@@ -73,8 +73,8 @@ public static unsafe class Allocator
 
     private static (IntPtr, int, MemoryBlock) FindMemoryBlock(int size, List<MemoryBlock> blocks)
     {
-        // Search for a memory block with open space
-        for (var i = 0; i < blocks.Count; i++)
+        // Search from most recent block first for open space
+        for (var i = blocks.Count - 1; i >= 0; i--)
         {
             var block = blocks[i];
             var cursor = block.Cursor;

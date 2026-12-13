@@ -141,6 +141,7 @@ internal static unsafe class ProgramJit
 
         var name = function.Source?.Name ?? "JitFunction";
         var method = new DynamicMethod($"Jit_{name}", typeof(Register), [typeof(Register*)], typeof(ProgramRunner), true);
+        method.InitLocals = false; // Skip zeroing all SSA locals and callArgs localloc on every call
         var il = method.GetILGenerator();
 
         // Define IL labels for all jump target instruction indices
@@ -207,6 +208,12 @@ internal static unsafe class ProgramJit
             fileIndexLocal = il.DeclareLocal(typeof(int));
             lineLocal = il.DeclareLocal(typeof(uint));
             columnLocal = il.DeclareLocal(typeof(uint));
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stloc, fileIndexLocal);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stloc, lineLocal);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stloc, columnLocal);
         }
 
         // Temp local for rotate / call return unpacking
@@ -243,19 +250,24 @@ internal static unsafe class ProgramJit
                     // Restore stack cursor, write return value into &returnLocal (offset 0 of Register), and return it
                     EmitRestoreStack(il, stackBlockLocal, stackCursorLocal);
                     var retKind = GetValueKind(instr.Value1, localKinds);
-                    il.Emit(OpCodes.Ldloca, returnLocal); // push &returnLocal for stind.*
                     if (retKind == ValueKind.Float)
                     {
+                        // Zero upper 4 bytes since InitLocals is false
+                        il.Emit(OpCodes.Ldloca, returnLocal);
+                        il.Emit(OpCodes.Initobj, typeof(Register));
+                        il.Emit(OpCodes.Ldloca, returnLocal);
                         EmitLoadFloat(il, instr.Value1, localKinds, valueLocals, stackPointerLocal, allocations);
                         il.Emit(OpCodes.Stind_R4);
                     }
                     else if (retKind == ValueKind.Double)
                     {
+                        il.Emit(OpCodes.Ldloca, returnLocal);
                         EmitLoadDouble(il, instr.Value1, localKinds, valueLocals, stackPointerLocal, allocations);
                         il.Emit(OpCodes.Stind_R8);
                     }
                     else
                     {
+                        il.Emit(OpCodes.Ldloca, returnLocal);
                         EmitLoadULong(il, instr.Value1, localKinds, valueLocals, stackPointerLocal, allocations);
                         il.Emit(OpCodes.Stind_I8);
                     }
@@ -547,7 +559,14 @@ internal static unsafe class ProgramJit
                         il.Emit(OpCodes.Call, JitCallMethod);
                     }
 
-                    EmitUnpackRegisterToLocal(il, instr.ValueIndex, localKinds[instr.ValueIndex], valueLocals, ref tempRegLocal);
+                    if (callee.Source?.ReturnType?.TypeKind == TypeKind.Void)
+                    {
+                        il.Emit(OpCodes.Pop);
+                    }
+                    else
+                    {
+                        EmitUnpackRegisterToLocal(il, instr.ValueIndex, localKinds[instr.ValueIndex], valueLocals, ref tempRegLocal);
+                    }
                     break;
                 }
 
@@ -565,7 +584,14 @@ internal static unsafe class ProgramJit
                     il.Emit(OpCodes.Ldc_I4, callValues.Length);
                     il.Emit(OpCodes.Call, JitCallFunctionPointerMethod);
 
-                    EmitUnpackRegisterToLocal(il, instr.ValueIndex, localKinds[instr.ValueIndex], valueLocals, ref tempRegLocal);
+                    if (iface.ReturnType?.TypeKind == TypeKind.Void)
+                    {
+                        il.Emit(OpCodes.Pop);
+                    }
+                    else
+                    {
+                        EmitUnpackRegisterToLocal(il, instr.ValueIndex, localKinds[instr.ValueIndex], valueLocals, ref tempRegLocal);
+                    }
                     break;
                 }
 
