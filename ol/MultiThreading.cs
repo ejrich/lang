@@ -24,6 +24,7 @@ public static class ThreadPool
     public static int RunThreadId;
 
     public static readonly WorkQueue ParseQueue = new();
+    public static readonly WorkQueue TypeCheckQueue = new();
     public static readonly WorkQueue IRQueue = new();
 
     private static readonly Semaphore Semaphore = new(0, int.MaxValue);
@@ -93,7 +94,7 @@ public static class ThreadPool
         return false;
     }
 
-    private static readonly WorkQueue[] Queues = { ParseQueue, IRQueue };
+    private static readonly WorkQueue[] Queues = { ParseQueue, TypeCheckQueue, IRQueue };
     private static void ThreadWorker()
     {
         while (true)

@@ -511,7 +511,7 @@ public static unsafe class ProgramRunner
             }
             else if (function.Source is FunctionAst functionAst)
             {
-                if ((functionAst.Flags & FunctionFlags.Verified) == 0)
+                if (Volatile.Read(ref functionAst.BodyVerifyState) != 2)
                 {
                     TypeChecker.VerifyFunction(functionAst, false);
                 }
@@ -519,7 +519,7 @@ public static unsafe class ProgramRunner
             }
             else if (function.Source is OperatorOverloadAst overload)
             {
-                if ((overload.Flags & FunctionFlags.Verified) == 0)
+                if (Volatile.Read(ref overload.BodyVerifyState) != 2)
                 {
                     TypeChecker.VerifyOperatorOverload(overload, false);
                 }

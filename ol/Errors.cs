@@ -81,6 +81,15 @@ public static class ErrorReporter
         {
             Messages.WaitForIntercepting();
 
+            Errors.Sort((a, b) =>
+            {
+                var fileCmp = (a.FileIndex ?? -1).CompareTo(b.FileIndex ?? -1);
+                if (fileCmp != 0) return fileCmp;
+                var lineCmp = a.Line.CompareTo(b.Line);
+                if (lineCmp != 0) return lineCmp;
+                return a.Column.CompareTo(b.Column);
+            });
+
             Console.WriteLine($"{Errors.Count} compilation error(s):\n");
 
             foreach (var error in Errors)

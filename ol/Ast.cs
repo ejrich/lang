@@ -107,8 +107,8 @@ public class PrivateScope : IScope
 {
     public IScope Parent { get; set; }
     public IDictionary<string, IAst> Identifiers { get; } = new Dictionary<string, IAst>();
-    public Dictionary<string, List<FunctionAst>> Functions { get; } = new();
-    public Dictionary<string, IType> Types { get; } = new();
+    public ConcurrentDictionary<string, List<FunctionAst>> Functions { get; } = new();
+    public ConcurrentDictionary<string, IType> Types { get; } = new();
     public Dictionary<string, StructAst> PolymorphicStructs = new();
     public Dictionary<string, InterfaceAst> PolymorphicInterfaces = new();
     public Dictionary<string, List<FunctionAst>> PolymorphicFunctions = new();
@@ -155,6 +155,8 @@ public class FunctionAst : IFunction, IType
     public ScopeAst Body { get; set; }
     public List<string> Attributes { get; set; }
     public IntPtr MessagePointer { get; set; }
+    public int BodyVerifyState;
+    public int BodyVerifyThreadId;
 }
 
 public class StructAst : IAst, IType
@@ -617,6 +619,8 @@ public class OperatorOverloadAst : IFunction
     public int ArgumentCount { get; set; } = 2;
     public ScopeAst Body { get; set; }
     public IntPtr MessagePointer { get; set; }
+    public int BodyVerifyState;
+    public int BodyVerifyThreadId;
 }
 
 public class InterfaceAst : IInterface, IType

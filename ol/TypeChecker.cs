@@ -6,6 +6,7 @@ using System.Linq;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading;
 
 namespace ol;
 
@@ -21,13 +22,19 @@ public static class TypeChecker
     public static List<PrivateScope> PrivateScopes;
     public static StructAst BaseArrayType;
 
-    private static ConcurrentDictionary<string, Dictionary<Operator, OperatorOverloadAst>> _operatorOverloads;
+    private static ConcurrentDictionary<string, ConcurrentDictionary<Operator, OperatorOverloadAst>> _operatorOverloads;
     private static ConcurrentDictionary<string, Dictionary<Operator, OperatorOverloadAst>> _polymorphicOperatorOverloads;
     private static ConcurrentDictionary<string, Library> _libraries;
 
+    private static readonly object _typeSystemLock = new();
+    private static readonly object _compileTimeEvalLock = new();
+    private static readonly ConcurrentQueue<object> _deferredTypeCheckMessages = new();
+    private static bool _parallelBodyVerification;
+    private static volatile bool _anyFunctionCallsCompiler;
+
     private static Queue<IAst> _astCompleteQueue = new();
     private static Queue<IType> _sizeResolveQueue = new();
-    private static Dictionary<EnumAst, IType[]> _enumTypeArrays;
+    private static ConcurrentDictionary<EnumAst, IType[]> _enumTypeArrays;
 
     private static FunctionAst _typeOfFunction;
     private static FunctionAst _sizeOfFunction;
@@ -47,6 +54,9 @@ public static class TypeChecker
         _enumTypeArrays = new();
         _typeOfFunction = null;
         _sizeOfFunction = null;
+        _parallelBodyVerification = false;
+        _anyFunctionCallsCompiler = false;
+        _deferredTypeCheckMessages.Clear();
 
         // Add primitive types to global identifiers
         TypeTable.VoidType = AddPrimitive("void", TypeKind.Void, 1);
@@ -119,19 +129,55 @@ public static class TypeChecker
 
         ClearSizeResolveQueue();
 
-        // 3. Verify the rest of the asts
-        while (Parser.Asts.TryDequeue(out var ast))
+        // 3. Verify the rest of the asts in two phases:
+        //    Phase A (serial): types, globals, and function/overload definitions
+        //    Phase B (parallel): function/overload bodies + IR generation
+        var pendingBodies = new List<IAst>();
+        while (true)
         {
-            VerifyAst(ast);
-        }
+            while (Parser.Asts.TryDequeue(out var ast))
+            {
+                VerifyAstDefinition(ast, pendingBodies);
+            }
 
-        ClearAstQueue();
+            ClearSizeResolveQueue();
+
+            if (pendingBodies.Count == 0 && _astCompleteQueue.Count == 0)
+            {
+                break;
+            }
+
+            _parallelBodyVerification = true;
+            foreach (var bodyAst in pendingBodies)
+            {
+                QueueVerifyBody(bodyAst);
+            }
+            pendingBodies.Clear();
+
+            while (_astCompleteQueue.TryDequeue(out var queuedAst))
+            {
+                QueueVerifyBody(queuedAst);
+            }
+
+            ThreadPool.CompleteWork(ThreadPool.TypeCheckQueue);
+            _parallelBodyVerification = false;
+
+            while (_deferredTypeCheckMessages.TryDequeue(out var verifiedAst))
+            {
+                SubmitTypeCheckSuccessful(verifiedAst);
+            }
+        }
 
         if (GlobalScope.Functions.TryGetValue("main", out var functions))
         {
             if (functions.Count > 1)
             {
                 ErrorReporter.Report("Only one main function can be defined", functions[1]);
+            }
+            else if (_anyFunctionCallsCompiler && (functions[0].Flags & FunctionFlags.CallsCompiler) == 0 && FunctionTransitivelyCallsCompiler(functions[0]))
+            {
+                functions[0].Flags |= FunctionFlags.CallsCompiler;
+                ErrorReporter.Report("The main function cannot call the compiler", functions[0]);
             }
         }
         else if (ErrorReporter.Errors.Count == 0)
@@ -253,6 +299,235 @@ public static class TypeChecker
         while (_astCompleteQueue.TryDequeue(out var ast))
         {
             VerifyAst(ast);
+        }
+    }
+
+    private static void SubmitTypeCheckSuccessful(object ast)
+    {
+        if (_parallelBodyVerification && Messages.Intercepting)
+        {
+            _deferredTypeCheckMessages.Enqueue(ast);
+            return;
+        }
+
+        switch (ast)
+        {
+            case IFunction function:
+                Messages.Submit(MessageType.TypeCheckSuccessful, function);
+                break;
+            case StructAst structAst:
+                Messages.Submit(MessageType.TypeCheckSuccessful, structAst);
+                break;
+            case InterfaceAst interfaceAst:
+                Messages.Submit(MessageType.TypeCheckSuccessful, interfaceAst);
+                break;
+        }
+    }
+
+    private static void VerifyAstDefinition(IAst ast, List<IAst> pendingBodies)
+    {
+        switch (ast)
+        {
+            case StructAst structAst:
+                if (!structAst.Verified)
+                {
+                    VerifyStruct(structAst);
+                }
+                break;
+            case DeclarationAst globalVariable:
+                if (!globalVariable.Verified)
+                {
+                    VerifyGlobalVariable(globalVariable);
+                }
+                break;
+            case UnionAst union:
+                if (!union.Verified)
+                {
+                    VerifyUnion(union);
+                }
+                break;
+            case InterfaceAst interfaceAst:
+                if (!interfaceAst.Verified)
+                {
+                    VerifyInterface(interfaceAst);
+                }
+                break;
+            case FunctionAst function:
+                if ((function.Flags & FunctionFlags.Verified) == 0)
+                {
+                    if ((function.Flags & FunctionFlags.DefinitionVerified) == 0)
+                    {
+                        if (VerifyFunctionDefinition(function))
+                        {
+                            pendingBodies.Add(function);
+                        }
+                    }
+                    else if (function.Generics.Count == 0 && (function.Flags & (FunctionFlags.Extern | FunctionFlags.Compiler | FunctionFlags.Syscall)) == 0)
+                    {
+                        pendingBodies.Add(function);
+                    }
+                }
+                break;
+            case OperatorOverloadAst overload:
+                if ((overload.Flags & FunctionFlags.Verified) == 0)
+                {
+                    if ((overload.Flags & FunctionFlags.DefinitionVerified) == 0)
+                    {
+                        if (VerifyOperatorOverloadDefinition(overload))
+                        {
+                            pendingBodies.Add(overload);
+                        }
+                    }
+                    else if (overload.Generics.Count == 0)
+                    {
+                        pendingBodies.Add(overload);
+                    }
+                }
+                break;
+        }
+    }
+
+    private static void QueueVerifyBody(IAst ast)
+    {
+        switch (ast)
+        {
+            case FunctionAst function:
+                if (Volatile.Read(ref function.BodyVerifyState) == 0)
+                {
+                    ThreadPool.QueueWork(ThreadPool.TypeCheckQueue, VerifyFunctionWorker, function);
+                }
+                break;
+            case OperatorOverloadAst overload:
+                if (Volatile.Read(ref overload.BodyVerifyState) == 0)
+                {
+                    ThreadPool.QueueWork(ThreadPool.TypeCheckQueue, VerifyOperatorOverloadWorker, overload);
+                }
+                break;
+            default:
+                VerifyAst(ast);
+                break;
+        }
+    }
+
+    private static void VerifyFunctionWorker(object data)
+    {
+        VerifyFunction((FunctionAst)data, queueBuild: true, waitForCompletion: false);
+    }
+
+    private static void VerifyOperatorOverloadWorker(object data)
+    {
+        VerifyOperatorOverload((OperatorOverloadAst)data, queueBuild: true, waitForCompletion: false);
+    }
+
+    private static bool FunctionTransitivelyCallsCompiler(FunctionAst root)
+    {
+        var visited = new HashSet<FunctionAst> { root };
+        var stack = new Stack<ScopeAst>();
+        if (root.Body != null)
+        {
+            stack.Push(root.Body);
+        }
+
+        while (stack.Count > 0)
+        {
+            var scope = stack.Pop();
+            foreach (var child in scope.Children)
+            {
+                if (AstCallsCompiler(child, visited, stack))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool AstCallsCompiler(IAst ast, HashSet<FunctionAst> visited, Stack<ScopeAst> stack)
+    {
+        switch (ast)
+        {
+            case null:
+                return false;
+            case ScopeAst childScope:
+                stack.Push(childScope);
+                return false;
+            case CallAst call:
+                if (call.Function != null)
+                {
+                    if ((call.Function.Flags & (FunctionFlags.Compiler | FunctionFlags.CallsCompiler)) != 0)
+                    {
+                        return true;
+                    }
+                    if (call.Function.Body != null && visited.Add(call.Function))
+                    {
+                        stack.Push(call.Function.Body);
+                    }
+                }
+                foreach (var arg in call.Arguments)
+                {
+                    if (AstCallsCompiler(arg, visited, stack)) return true;
+                }
+                return false;
+            case ExpressionAst expr:
+                foreach (var child in expr.Children)
+                {
+                    if (AstCallsCompiler(child, visited, stack)) return true;
+                }
+                return false;
+            case UnaryAst unary:
+                return AstCallsCompiler(unary.Value, visited, stack);
+            case ReturnAst ret:
+                return AstCallsCompiler(ret.Value, visited, stack);
+            case DeclarationAst decl:
+                return AstCallsCompiler(decl.Value, visited, stack);
+            case AssignmentAst assign:
+                return AstCallsCompiler(assign.Reference, visited, stack) || AstCallsCompiler(assign.Value, visited, stack);
+            case ConditionalAst cond:
+                if (AstCallsCompiler(cond.Condition, visited, stack)) return true;
+                if (cond.IfBlock != null) stack.Push(cond.IfBlock);
+                if (cond.ElseBlock != null) stack.Push(cond.ElseBlock);
+                return false;
+            case WhileAst whileAst:
+                if (AstCallsCompiler(whileAst.Condition, visited, stack)) return true;
+                if (whileAst.Body != null) stack.Push(whileAst.Body);
+                return false;
+            case EachAst eachAst:
+                if (AstCallsCompiler(eachAst.Iteration, visited, stack)) return true;
+                if (AstCallsCompiler(eachAst.RangeBegin, visited, stack)) return true;
+                if (AstCallsCompiler(eachAst.RangeEnd, visited, stack)) return true;
+                if (eachAst.Body != null) stack.Push(eachAst.Body);
+                return false;
+            case SwitchAst switchAst:
+                if (AstCallsCompiler(switchAst.Value, visited, stack)) return true;
+                foreach (var (_, caseBody) in switchAst.Cases)
+                {
+                    if (caseBody != null) stack.Push(caseBody);
+                }
+                if (switchAst.DefaultCase != null) stack.Push(switchAst.DefaultCase);
+                return false;
+            case DeferAst defer:
+                if (defer.Statement != null) stack.Push(defer.Statement);
+                return false;
+            case CastAst cast:
+                return AstCallsCompiler(cast.Value, visited, stack);
+            case CompoundExpressionAst compound:
+                foreach (var child in compound.Children)
+                {
+                    if (AstCallsCompiler(child, visited, stack)) return true;
+                }
+                return false;
+            case CompoundDeclarationAst compoundDecl:
+                return AstCallsCompiler(compoundDecl.Value, visited, stack);
+            case IndexAst index:
+                return AstCallsCompiler(index.Index, visited, stack);
+            case StructFieldRefAst fieldRef:
+                foreach (var child in fieldRef.Children)
+                {
+                    if (AstCallsCompiler(child, visited, stack)) return true;
+                }
+                return false;
+            default:
+                return false;
         }
     }
 
@@ -440,12 +715,19 @@ public static class TypeChecker
     {
         var privateScope = PrivateScopes[fileIndex];
 
-        if (privateScope == null)
+        var found = privateScope == null
+            ? GlobalScope.Types.TryGetValue(name, out type)
+            : privateScope.Types.TryGetValue(name, out type) || GlobalScope.Types.TryGetValue(name, out type);
+
+        if (found && _parallelBodyVerification)
         {
-            return GlobalScope.Types.TryGetValue(name, out type);
+            if ((type is StructAst structAst && !structAst.Verified) || (type is InterfaceAst interfaceAst && !interfaceAst.Verified))
+            {
+                lock (_typeSystemLock) { }
+            }
         }
 
-        return privateScope.Types.TryGetValue(name, out type) || GlobalScope.Types.TryGetValue(name, out type);
+        return found;
     }
 
     private static bool GetPolymorphicStruct(string name, int fileIndex, out StructAst type)
@@ -594,7 +876,7 @@ public static class TypeChecker
         }
     }
 
-    private static void AddFunction(string name, int fileIndex, FunctionAst function)
+    private static void AddFunction(string name, int fileIndex, FunctionAst function, bool submitMessage = true)
     {
         if (name == null) return;
 
@@ -603,20 +885,25 @@ public static class TypeChecker
         if (function.Private)
         {
             var privateScope = PrivateScopes[fileIndex];
-
-            if (!privateScope.Functions.TryGetValue(name, out var functions))
+            var functions = privateScope.Functions.GetOrAdd(name, _ => new List<FunctionAst>());
+            lock (functions)
             {
-                privateScope.Functions[name] = functions = new List<FunctionAst>();
+                functions.Add(function);
             }
-            functions.Add(function);
         }
         else
         {
             var functions = GlobalScope.Functions.GetOrAdd(name, _ => new List<FunctionAst>());
-            functions.Add(function);
+            lock (functions)
+            {
+                functions.Add(function);
+            }
         }
 
-        Messages.Submit(MessageType.ReadyToBeTypeChecked, function);
+        if (submitMessage)
+        {
+            Messages.Submit(MessageType.ReadyToBeTypeChecked, function);
+        }
     }
 
     public static void AddOverload(OperatorOverloadAst overload)
@@ -637,14 +924,11 @@ public static class TypeChecker
         {
             overload.Name = $"operator {PrintOperator(overload.Operator)} {overload.Type.Name}";
             overload.FunctionIndex = ProgramIRBuilder.AddFunction(overload);
-            var overloads = _operatorOverloads.GetOrAdd(overload.Type.Name, _ => new Dictionary<Operator, OperatorOverloadAst>());
-            lock (overloads)
+            var overloads = _operatorOverloads.GetOrAdd(overload.Type.Name, _ => new ConcurrentDictionary<Operator, OperatorOverloadAst>());
+            if (!overloads.TryAdd(overload.Operator, overload))
             {
-                if (!overloads.TryAdd(overload.Operator, overload))
-                {
-                    ErrorReporter.Report($"Multiple definitions of overload for operator '{PrintOperator(overload.Operator)}' of type '{PrintTypeDefinition(overload.Type)}'", overload);
-                    overloads[overload.Operator] = overload;
-                }
+                ErrorReporter.Report($"Multiple definitions of overload for operator '{PrintOperator(overload.Operator)}' of type '{PrintTypeDefinition(overload.Type)}'", overload);
+                overloads[overload.Operator] = overload;
             }
 
             Messages.Submit(MessageType.ReadyToBeTypeChecked, overload);
@@ -1123,7 +1407,7 @@ public static class TypeChecker
     private static void SubmitStruct(StructAst structAst)
     {
         TypeTable.CreateTypeInfo(structAst);
-        Messages.Submit(MessageType.TypeCheckSuccessful, structAst);
+        SubmitTypeCheckSuccessful(structAst);
     }
 
     private static bool CanStructSizeBeDetermined(StructAst structAst)
@@ -1822,7 +2106,7 @@ public static class TypeChecker
         if (ErrorReporter.Errors.Count == 0)
         {
             TypeTable.CreateTypeInfo(interfaceAst);
-            Messages.Submit(MessageType.TypeCheckSuccessful, interfaceAst);
+            SubmitTypeCheckSuccessful(interfaceAst);
         }
         interfaceAst.Verified = true;
     }
@@ -1873,7 +2157,7 @@ public static class TypeChecker
         return false;
     }
 
-    public static void VerifyFunction(FunctionAst function, bool queueBuild = true)
+    public static void VerifyFunction(FunctionAst function, bool queueBuild = true, bool waitForCompletion = true)
     {
         if ((function.Flags & FunctionFlags.DefinitionVerified) == 0)
         {
@@ -1886,6 +2170,26 @@ public static class TypeChecker
         {
             return;
         }
+
+        var prevState = Interlocked.CompareExchange(ref function.BodyVerifyState, 1, 0);
+        if (prevState == 2)
+        {
+            return;
+        }
+        if (prevState == 1)
+        {
+            if (waitForCompletion && Volatile.Read(ref function.BodyVerifyThreadId) != Environment.CurrentManagedThreadId)
+            {
+                var spinWait = new SpinWait();
+                while (Volatile.Read(ref function.BodyVerifyState) != 2)
+                {
+                    spinWait.SpinOnce();
+                }
+            }
+            return;
+        }
+
+        Volatile.Write(ref function.BodyVerifyThreadId, Environment.CurrentManagedThreadId);
 
         // Set the function as verified to prevent multiple verifications
         function.Flags |= FunctionFlags.Verified;
@@ -1929,19 +2233,55 @@ public static class TypeChecker
             }
         }
 
+        Volatile.Write(ref function.BodyVerifyState, 2);
+
         if (queueBuild && ErrorReporter.Errors.Count == 0 && (function.Flags & FunctionFlags.Inline) == 0)
         {
-            Messages.Submit(MessageType.TypeCheckSuccessful, function);
-            ProgramIRBuilder.QueueBuildFunction(function);
+            SubmitTypeCheckSuccessful(function);
+            if (_parallelBodyVerification)
+            {
+                ProgramIRBuilder.BuildFunction(function);
+            }
+            else
+            {
+                ProgramIRBuilder.QueueBuildFunction(function);
+            }
         }
     }
 
-    public static void VerifyOperatorOverload(OperatorOverloadAst overload, bool queueBuild = true)
+    public static void VerifyOperatorOverload(OperatorOverloadAst overload, bool queueBuild = true, bool waitForCompletion = true)
     {
-        if (!VerifyOperatorOverloadDefinition(overload))
+        if ((overload.Flags & FunctionFlags.DefinitionVerified) == 0)
+        {
+            if (!VerifyOperatorOverloadDefinition(overload))
+            {
+                return;
+            }
+        }
+        else if (overload.Generics.Count > 0)
         {
             return;
         }
+
+        var prevState = Interlocked.CompareExchange(ref overload.BodyVerifyState, 1, 0);
+        if (prevState == 2)
+        {
+            return;
+        }
+        if (prevState == 1)
+        {
+            if (waitForCompletion && Volatile.Read(ref overload.BodyVerifyThreadId) != Environment.CurrentManagedThreadId)
+            {
+                var spinWait = new SpinWait();
+                while (Volatile.Read(ref overload.BodyVerifyState) != 2)
+                {
+                    spinWait.SpinOnce();
+                }
+            }
+            return;
+        }
+
+        Volatile.Write(ref overload.BodyVerifyThreadId, Environment.CurrentManagedThreadId);
 
         // Set the overload as verified to prevent multiple verifications
         overload.Flags |= FunctionFlags.Verified;
@@ -1972,10 +2312,19 @@ public static class TypeChecker
             ErrorReporter.Report($"Overload for operator '{PrintOperator(overload.Operator)}' of type '{PrintTypeDefinition(overload.Type)}' does not return type '{PrintTypeDefinition(overload.ReturnTypeDefinition)}' on all paths", overload);
         }
 
+        Volatile.Write(ref overload.BodyVerifyState, 2);
+
         if (queueBuild && ErrorReporter.Errors.Count == 0)
         {
-            Messages.Submit(MessageType.TypeCheckSuccessful, overload);
-            ProgramIRBuilder.QueueBuildOperatorOverload(overload);
+            SubmitTypeCheckSuccessful(overload);
+            if (_parallelBodyVerification)
+            {
+                ProgramIRBuilder.BuildOperatorOverload(overload);
+            }
+            else
+            {
+                ProgramIRBuilder.QueueBuildOperatorOverload(overload);
+            }
         }
     }
 
@@ -2037,9 +2386,22 @@ public static class TypeChecker
                             var conditional = directive.Value as ConditionalAst;
                             if (VerifyCondition(conditional.Condition, null, scope, true))
                             {
-                                var condition = ProgramIRBuilder.CreateRunnableCondition(conditional.Condition, scope);
+                                bool conditionResult;
+                                if (_parallelBodyVerification)
+                                {
+                                    lock (_compileTimeEvalLock)
+                                    {
+                                        var condition = ProgramIRBuilder.CreateRunnableCondition(conditional.Condition, scope);
+                                        conditionResult = ProgramRunner.ExecuteCondition(condition, conditional.Condition);
+                                    }
+                                }
+                                else
+                                {
+                                    var condition = ProgramIRBuilder.CreateRunnableCondition(conditional.Condition, scope);
+                                    conditionResult = ProgramRunner.ExecuteCondition(condition, conditional.Condition);
+                                }
 
-                                if (ProgramRunner.ExecuteCondition(condition, conditional.Condition))
+                                if (conditionResult)
                                 {
                                     end += conditional.IfBlock.Children.Count;
                                     scope.Children.InsertRange(i, conditional.IfBlock.Children);
@@ -2057,9 +2419,22 @@ public static class TypeChecker
                             end--;
                             if (VerifyCondition(directive.Value, null, scope, true))
                             {
-                                var condition = ProgramIRBuilder.CreateRunnableCondition(directive.Value, scope);
+                                bool assertResult;
+                                if (_parallelBodyVerification)
+                                {
+                                    lock (_compileTimeEvalLock)
+                                    {
+                                        var condition = ProgramIRBuilder.CreateRunnableCondition(directive.Value, scope);
+                                        assertResult = ProgramRunner.ExecuteCondition(condition, directive.Value);
+                                    }
+                                }
+                                else
+                                {
+                                    var condition = ProgramIRBuilder.CreateRunnableCondition(directive.Value, scope);
+                                    assertResult = ProgramRunner.ExecuteCondition(condition, directive.Value);
+                                }
 
-                                if (!ProgramRunner.ExecuteCondition(condition, directive.Value))
+                                if (!assertResult)
                                 {
                                     if (function is FunctionAst functionAst)
                                     {
@@ -2090,12 +2465,27 @@ public static class TypeChecker
                             }
                             else
                             {
-                                ClearAstQueue();
+                                if (!_parallelBodyVerification)
+                                {
+                                    ClearAstQueue();
+                                }
 
                                 if (ErrorReporter.Errors.Count == 0)
                                 {
-                                    var insertFunction = ProgramIRBuilder.CreateRunnableFunction(insertScope, insertDirectiveFunction);
-                                    var code = ProgramRunner.ExecuteInsert(insertFunction, insertScope);
+                                    string code;
+                                    if (_parallelBodyVerification)
+                                    {
+                                        lock (_compileTimeEvalLock)
+                                        {
+                                            var insertFunction = ProgramIRBuilder.CreateRunnableFunction(insertScope, insertDirectiveFunction);
+                                            code = ProgramRunner.ExecuteInsert(insertFunction, insertScope);
+                                        }
+                                    }
+                                    else
+                                    {
+                                        var insertFunction = ProgramIRBuilder.CreateRunnableFunction(insertScope, insertDirectiveFunction);
+                                        code = ProgramRunner.ExecuteInsert(insertFunction, insertScope);
+                                    }
                                     end += InsertCode(code, function, scope, directive.FileIndex, directive.Line, directive.Column, i);
                                 }
                             }
@@ -2188,36 +2578,39 @@ public static class TypeChecker
 
     private static uint AddCodeString(string code, IFunction function, string source, int fileIndex, uint line, uint column)
     {
-        if (_generatedCodeWriter == null)
+        lock (_compileTimeEvalLock)
         {
-            _generatedCodeWriter = new StreamWriter(BuildSettings.GeneratedCodeFile);
-            _generatedCodeLineCount = 1;
-            _generatedCodeFileIndex = BuildSettings.AddFile(BuildSettings.GeneratedCodeFile);
+            if (_generatedCodeWriter == null)
+            {
+                _generatedCodeWriter = new StreamWriter(BuildSettings.GeneratedCodeFile);
+                _generatedCodeLineCount = 1;
+                _generatedCodeFileIndex = BuildSettings.AddFile(BuildSettings.GeneratedCodeFile);
+            }
+            else if (!_generatedCodeWriter.BaseStream.CanSeek)
+            {
+                _generatedCodeWriter = new StreamWriter(BuildSettings.GeneratedCodeFile, true);
+            }
+
+            string header;
+            if (function != null)
+            {
+                header = $"\n// Generated code for {function.Name} from {BuildSettings.FileName(fileIndex)} at line {line}:{column}\n\n";
+            }
+            else
+            {
+                header = $"\n// Generated code from call to {source} in {BuildSettings.FileName(fileIndex)} at line {line}:{column}\n\n";
+            }
+
+            _generatedCodeWriter.Write(header);
+
+            _generatedCodeLineCount += 3;
+            var initialLine = _generatedCodeLineCount;
+
+            _generatedCodeLineCount += (uint)code.AsSpan().Count('\n') + 1;
+            _generatedCodeWriter.WriteLine(code);
+
+            return initialLine;
         }
-        else if (!_generatedCodeWriter.BaseStream.CanSeek)
-        {
-            _generatedCodeWriter = new StreamWriter(BuildSettings.GeneratedCodeFile, true);
-        }
-
-        string header;
-        if (function != null)
-        {
-            header = $"\n// Generated code for {function.Name} from {BuildSettings.FileName(fileIndex)} at line {line}:{column}\n\n";
-        }
-        else
-        {
-            header = $"\n// Generated code from call to {source} in {BuildSettings.FileName(fileIndex)} at line {line}:{column}\n\n";
-        }
-
-        _generatedCodeWriter.Write(header);
-
-        _generatedCodeLineCount += 3;
-        var initialLine = _generatedCodeLineCount;
-
-        _generatedCodeLineCount += (uint)code.AsSpan().Count('\n') + 1;
-        _generatedCodeWriter.WriteLine(code);
-
-        return initialLine;
     }
 
     private static void VerifyReturnStatement(ReturnAst returnAst, IFunction currentFunction, IScope scope)
@@ -4039,6 +4432,11 @@ public static class TypeChecker
 
     private static void VerifyFunctionIfNecessary(FunctionAst function, IFunction currentFunction)
     {
+        if (_parallelBodyVerification)
+        {
+            return;
+        }
+
         if ((function.Flags & FunctionFlags.Extern) != 0)
         {
             if ((function.Flags & FunctionFlags.Verified) == 0)
@@ -4290,9 +4688,20 @@ public static class TypeChecker
             case ExpressionAst expression:
             {
                 var type = VerifyExpressionType(expression, currentFunction, scope, out isConstant);
-                if (getArrayLength && isConstant && type.TypeKind == TypeKind.Integer && !ErrorReporter.Errors.Any())
+                if (getArrayLength && isConstant && type.TypeKind == TypeKind.Integer && ErrorReporter.Errors.Count == 0)
                 {
-                    var constantValue = ProgramIRBuilder.EmitConstantIR(expression, scope);
+                    InstructionValue constantValue;
+                    if (_parallelBodyVerification)
+                    {
+                        lock (_compileTimeEvalLock)
+                        {
+                            constantValue = ProgramIRBuilder.EmitConstantIR(expression, scope);
+                        }
+                    }
+                    else
+                    {
+                        constantValue = ProgramIRBuilder.EmitConstantIR(expression, scope);
+                    }
                     arrayLength = (uint)constantValue.ConstantValue.UnsignedInteger;
                 }
                 return type;
@@ -4673,21 +5082,25 @@ public static class TypeChecker
             if (currentFunction != null && (currentFunction.Flags & FunctionFlags.CallsCompiler) == 0 && (functionAst.Flags & (FunctionFlags.Compiler | FunctionFlags.CallsCompiler)) != 0)
             {
                 currentFunction.Flags |= FunctionFlags.CallsCompiler;
+                if (currentFunction is FunctionAst)
+                {
+                    _anyFunctionCallsCompiler = true;
+                }
             }
 
             call.Function = functionAst;
             if (call.Inline)
             {
-                if ((functionAst.Flags & FunctionFlags.Verified) == 0 && function != currentFunction)
+                if (Volatile.Read(ref functionAst.BodyVerifyState) != 2 && function != currentFunction)
                 {
-                    VerifyFunction(functionAst);
+                    VerifyFunction(functionAst, queueBuild: true, waitForCompletion: true);
                 }
             }
             else if ((functionAst.Flags & FunctionFlags.Inline) != 0)
             {
-                if ((functionAst.Flags & FunctionFlags.Verified) == 0 && function != currentFunction)
+                if (Volatile.Read(ref functionAst.BodyVerifyState) != 2 && function != currentFunction)
                 {
-                    VerifyFunction(functionAst);
+                    VerifyFunction(functionAst, queueBuild: true, waitForCompletion: true);
                 }
                 call.Inline = true;
             }
@@ -5071,38 +5484,60 @@ public static class TypeChecker
                     return true;
                 }
 
-                polymorphedFunction = Polymorpher.CreatePolymorphedFunction(function, $"{function.Name}<{string.Join(", ", genericTypes.Select(type => type.Name))}>", privateGenericTypes, genericTypes);
-                if (polymorphedFunction.ReturnType == null)
+                var created = false;
+                lock (_typeSystemLock)
                 {
-                    polymorphedFunction.ReturnType = VerifyType(polymorphedFunction.ReturnTypeDefinition, scope);
-                }
-
-                foreach (var argument in polymorphedFunction.Arguments)
-                {
-                    argument.Verified = true;
-                    if (argument.Type == null)
+                    if (GetExistingFunction(uniqueName, call.FileIndex, out polymorphedFunction, out _))
                     {
-                        argument.Type = VerifyType(argument.TypeDefinition, scope, out _, out _, out var isParams, allowParams: true);
-                        if (isParams)
+                        return true;
+                    }
+
+                    polymorphedFunction = Polymorpher.CreatePolymorphedFunction(function, $"{function.Name}<{string.Join(", ", genericTypes.Select(type => type.Name))}>", privateGenericTypes, genericTypes);
+                    if (polymorphedFunction.ReturnType == null)
+                    {
+                        polymorphedFunction.ReturnType = VerifyType(polymorphedFunction.ReturnTypeDefinition, scope);
+                    }
+
+                    foreach (var argument in polymorphedFunction.Arguments)
+                    {
+                        argument.Verified = true;
+                        if (argument.Type == null)
                         {
-                            var paramsArrayType = (StructAst)argument.Type;
-                            polymorphedFunction.ParamsElementType = paramsArrayType.GenericTypes[0];
+                            argument.Type = VerifyType(argument.TypeDefinition, scope, out _, out _, out var isParams, allowParams: true);
+                            if (isParams)
+                            {
+                                var paramsArrayType = (StructAst)argument.Type;
+                                polymorphedFunction.ParamsElementType = paramsArrayType.GenericTypes[0];
+                            }
                         }
                     }
+
+                    var fileIndex = function.FileIndex;
+                    if (privateGenericTypes && !function.Private)
+                    {
+                        fileIndex = call.FileIndex;
+                    }
+
+                    AddFunction(uniqueName, fileIndex, polymorphedFunction, submitMessage: false);
+                    TypeTable.Add(polymorphedFunction);
+                    TypeTable.CreateTypeInfo(polymorphedFunction);
+
+                    polymorphedFunction.Flags |= FunctionFlags.Queued;
+                    created = true;
                 }
 
-                var fileIndex = function.FileIndex;
-                if (privateGenericTypes && !function.Private)
+                if (created)
                 {
-                    fileIndex = call.FileIndex;
+                    Messages.Submit(MessageType.ReadyToBeTypeChecked, polymorphedFunction);
+                    if (_parallelBodyVerification)
+                    {
+                        QueueVerifyBody(polymorphedFunction);
+                    }
+                    else
+                    {
+                        _astCompleteQueue.Enqueue(polymorphedFunction);
+                    }
                 }
-
-                AddFunction(uniqueName, fileIndex, polymorphedFunction);
-                TypeTable.Add(polymorphedFunction);
-                TypeTable.CreateTypeInfo(polymorphedFunction);
-
-                polymorphedFunction.Flags |= FunctionFlags.Queued;
-                _astCompleteQueue.Enqueue(polymorphedFunction);
 
                 return true;
             }
@@ -5488,10 +5923,18 @@ public static class TypeChecker
                             return TypeEquals(targetType, functionDef);
                         }
 
-                        var polyInterface = Polymorpher.CreatePolymorphedInterface(interfaceDef, genericName, false, genericTypes);
-                        AddType(genericName, polyInterface, argumentType.FileIndex);
-                        VerifyInterface(polyInterface);
-                        return TypeEquals(polyInterface, functionDef);
+                        lock (_typeSystemLock)
+                        {
+                            if (GetType(genericName, argumentType.FileIndex, out targetType))
+                            {
+                                return TypeEquals(targetType, functionDef);
+                            }
+
+                            var polyInterface = Polymorpher.CreatePolymorphedInterface(interfaceDef, genericName, false, genericTypes);
+                            AddType(genericName, polyInterface, argumentType.FileIndex);
+                            VerifyInterface(polyInterface);
+                            return TypeEquals(polyInterface, functionDef);
+                        }
                     }
                     default:
                         return false;
@@ -5874,7 +6317,7 @@ public static class TypeChecker
     {
         if (_operatorOverloads.TryGetValue(type.Name, out var overloads) && overloads.TryGetValue(op, out var overload))
         {
-            if ((overload.Flags & (FunctionFlags.Verified | FunctionFlags.DefinitionVerified)) == 0 && overload != currentFunction)
+            if (!_parallelBodyVerification && (overload.Flags & (FunctionFlags.Verified | FunctionFlags.DefinitionVerified)) == 0 && overload != currentFunction)
             {
                 VerifyOperatorOverloadDefinition(overload);
                 _astCompleteQueue.Enqueue(overload);
@@ -5883,25 +6326,38 @@ public static class TypeChecker
         }
         if (type.BaseStructName != null && _polymorphicOperatorOverloads.TryGetValue(type.BaseStructName, out var polymorphicOverloads) && polymorphicOverloads.TryGetValue(op, out var polymorphicOverload))
         {
-            var polymorphedOverload = Polymorpher.CreatePolymorphedOperatorOverload(polymorphicOverload, type.GenericTypes);
-            if (overloads == null)
+            OperatorOverloadAst polymorphedOverload;
+            lock (_typeSystemLock)
             {
-                _operatorOverloads[type.Name] = overloads = new Dictionary<Operator, OperatorOverloadAst>();
-            }
-            overloads[op] = polymorphedOverload;
-            foreach (var argument in polymorphedOverload.Arguments)
-            {
-                argument.Verified = true;
-                if (argument.Type == null)
+                if (_operatorOverloads.TryGetValue(type.Name, out overloads) && overloads.TryGetValue(op, out overload))
                 {
-                    argument.Type = VerifyType(argument.TypeDefinition, scope);
+                    return overload;
                 }
+
+                polymorphedOverload = Polymorpher.CreatePolymorphedOperatorOverload(polymorphicOverload, type.GenericTypes);
+                overloads = _operatorOverloads.GetOrAdd(type.Name, _ => new ConcurrentDictionary<Operator, OperatorOverloadAst>());
+                overloads[op] = polymorphedOverload;
+                foreach (var argument in polymorphedOverload.Arguments)
+                {
+                    argument.Verified = true;
+                    if (argument.Type == null)
+                    {
+                        argument.Type = VerifyType(argument.TypeDefinition, scope);
+                    }
+                }
+
+                VerifyOperatorOverloadDefinition(polymorphedOverload);
             }
 
             Messages.Submit(MessageType.ReadyToBeTypeChecked, polymorphedOverload);
-
-            VerifyOperatorOverloadDefinition(polymorphedOverload);
-            _astCompleteQueue.Enqueue(polymorphedOverload);
+            if (_parallelBodyVerification)
+            {
+                QueueVerifyBody(polymorphedOverload);
+            }
+            else
+            {
+                _astCompleteQueue.Enqueue(polymorphedOverload);
+            }
 
             return polymorphedOverload;
         }
@@ -6131,13 +6587,19 @@ public static class TypeChecker
                 var name = $"{PrintTypeDefinition(type)}[{arrayLength}]";
                 if (!GetType(name, elementType.FileIndex, out var arrayType))
                 {
-                    arrayType = new ArrayType
+                    lock (_typeSystemLock)
                     {
-                        FileIndex = elementType.FileIndex, Name = name, Size = elementType.Size * arrayLength,
-                        Alignment = elementType.Alignment, Private = elementType.Private, Length = arrayLength, ElementType = elementType
-                    };
-                    AddType(name, arrayType);
-                    TypeTable.CreateTypeInfo(arrayType);
+                        if (!GetType(name, elementType.FileIndex, out arrayType))
+                        {
+                            arrayType = new ArrayType
+                            {
+                                FileIndex = elementType.FileIndex, Name = name, Size = elementType.Size * arrayLength,
+                                Alignment = elementType.Alignment, Private = elementType.Private, Length = arrayLength, ElementType = elementType
+                            };
+                            AddType(name, arrayType);
+                            TypeTable.CreateTypeInfo(arrayType);
+                        }
+                    }
                 }
                 return arrayType;
             case "void":
@@ -6303,10 +6765,22 @@ public static class TypeChecker
             return null;
         }
 
-        var arrayStruct = Polymorpher.CreatePolymorphedStruct(BaseArrayType, name, TypeKind.Array, elementType.Private, elementType);
-        AddType(name, arrayStruct, fileIndex);
-        VerifyStruct(arrayStruct);
-        return arrayStruct;
+        lock (_typeSystemLock)
+        {
+            if (GetType(name, fileIndex, out var existing))
+            {
+                return existing;
+            }
+
+            var arrayStruct = Polymorpher.CreatePolymorphedStruct(BaseArrayType, name, TypeKind.Array, elementType.Private, elementType);
+            AddType(name, arrayStruct, fileIndex);
+            VerifyStruct(arrayStruct);
+            if (_parallelBodyVerification)
+            {
+                ClearSizeResolveQueue();
+            }
+            return arrayStruct;
+        }
     }
 
     private static IType PolymorphStruct(TypeDefinition type, StructAst structDef, IScope scope, string genericName, int depth, bool allowParams, out bool isGeneric)
@@ -6323,10 +6797,22 @@ public static class TypeChecker
             return polyType;
         }
 
-        var polyStruct = Polymorpher.CreatePolymorphedStruct(structDef, genericName, TypeKind.Struct, privateGenericTypes, genericTypes);
-        AddType(genericName, polyStruct, fileIndex);
-        VerifyStruct(polyStruct);
-        return polyStruct;
+        lock (_typeSystemLock)
+        {
+            if (GetType(genericName, fileIndex, out polyType))
+            {
+                return polyType;
+            }
+
+            var polyStruct = Polymorpher.CreatePolymorphedStruct(structDef, genericName, TypeKind.Struct, privateGenericTypes, genericTypes);
+            AddType(genericName, polyStruct, fileIndex);
+            VerifyStruct(polyStruct);
+            if (_parallelBodyVerification)
+            {
+                ClearSizeResolveQueue();
+            }
+            return polyStruct;
+        }
     }
 
     private static IType PolymorphInterface(TypeDefinition type, InterfaceAst interfaceDef, IScope scope, string genericName, int depth, bool allowParams, out bool isGeneric)
@@ -6343,19 +6829,35 @@ public static class TypeChecker
             return polyType;
         }
 
-        var polyInterface = Polymorpher.CreatePolymorphedInterface(interfaceDef, genericName, privateGenericTypes, genericTypes);
-        AddType(genericName, polyInterface, fileIndex);
-        VerifyInterface(polyInterface);
-        return polyInterface;
+        lock (_typeSystemLock)
+        {
+            if (GetType(genericName, fileIndex, out polyType))
+            {
+                return polyType;
+            }
+
+            var polyInterface = Polymorpher.CreatePolymorphedInterface(interfaceDef, genericName, privateGenericTypes, genericTypes);
+            AddType(genericName, polyInterface, fileIndex);
+            VerifyInterface(polyInterface);
+            return polyInterface;
+        }
     }
 
     private static IType CreatePointerType(string name, IType pointedToType)
     {
-        var pointerType = new PointerType {FileIndex = pointedToType.FileIndex, Name = name, Private = pointedToType.Private, PointedType = pointedToType};
-        AddType(name, pointerType);
-        TypeTable.CreateTypeInfo(pointerType);
+        lock (_typeSystemLock)
+        {
+            if (GetType(name, pointedToType.FileIndex, out var existing))
+            {
+                return existing;
+            }
 
-        return pointerType;
+            var pointerType = new PointerType {FileIndex = pointedToType.FileIndex, Name = name, Private = pointedToType.Private, PointedType = pointedToType};
+            AddType(name, pointerType);
+            TypeTable.CreateTypeInfo(pointerType);
+
+            return pointerType;
+        }
     }
 
     private static (IType foundType, IType[] genericTypes, int fileIndex, bool privateGenericTypes) GetGenericTypes(TypeDefinition type, IType typeDef, List<string> typeGenerics, IScope scope, string genericName, int depth, bool allowParams, out bool isGeneric)
@@ -6407,10 +6909,18 @@ public static class TypeChecker
 
     private static IType CreateCompoundType(IType[] types, string name, uint size, bool privateType, int fileIndex)
     {
-        var compoundType = new CompoundType {FileIndex = fileIndex, Name = name, Size = size, Private = privateType, Types = types};
-        AddType(name, compoundType);
-        TypeTable.CreateTypeInfo(compoundType);
-        return compoundType;
+        lock (_typeSystemLock)
+        {
+            if (GetType(name, fileIndex, out var existing))
+            {
+                return existing;
+            }
+
+            var compoundType = new CompoundType {FileIndex = fileIndex, Name = name, Size = size, Private = privateType, Types = types};
+            AddType(name, compoundType);
+            TypeTable.CreateTypeInfo(compoundType);
+            return compoundType;
+        }
     }
 
     private static string PrintCompoundType(TypeDefinition type)
