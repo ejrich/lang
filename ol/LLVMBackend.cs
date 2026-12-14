@@ -61,10 +61,18 @@ public static unsafe class LLVMBackend
     private static LLVMMetadataRef[] _debugFunctions;
 
     private static LLVMTypeRef _pointerType;
+    private static LLVMTypeRef _voidType;
+    private static LLVMTypeRef _int1Type;
+    private static LLVMTypeRef _int8Type;
+    private static LLVMTypeRef _int16Type;
+    private static LLVMTypeRef _int32Type;
+    private static LLVMTypeRef _int64Type;
+    private static LLVMTypeRef _floatType;
+    private static LLVMTypeRef _doubleType;
     private static LLVMValueRef _null;
-    private static readonly LLVMValueRef ZeroInt = LLVMValueRef.CreateConstInt(LLVM.Int32Type(), 0);
-    private static readonly LLVMValueRef InterfaceTypeKind = LLVM.ConstInt(LLVM.Int32Type(), (uint)TypeKind.Interface, 0);
-    private static readonly LLVMValueRef FunctionTypeKind = LLVM.ConstInt(LLVM.Int32Type(), (uint)TypeKind.Function, 0);
+    private static LLVMValueRef _zeroInt;
+    private static LLVMValueRef _interfaceTypeKind;
+    private static LLVMValueRef _functionTypeKind;
 
     private static LLVMTypeRef _stackSaveType;
     private static LLVMValueRef _stackSave;
@@ -113,7 +121,7 @@ public static unsafe class LLVMBackend
         _argumentType = CreateStruct("ArgumentType");
         _argumentArrayType = CreateStruct("Array<ArgumentType>");
 
-        Span<LLVMValueRef> defaultArrayValues = stackalloc LLVMValueRef[] {ZeroInt, _null};
+        Span<LLVMValueRef> defaultArrayValues = stackalloc LLVMValueRef[] {_zeroInt, _null};
         _defaultAttributes = LLVMValueRef.CreateConstNamedStruct(_stringArrayType, defaultArrayValues);
         _defaultFields = LLVMValueRef.CreateConstNamedStruct(_typeFieldArrayType, defaultArrayValues);
         _defaultArguments = LLVMValueRef.CreateConstNamedStruct(_argumentArrayType, defaultArrayValues);
@@ -121,24 +129,22 @@ public static unsafe class LLVMBackend
         switch (BuildSettings.OutputTypeTable)
         {
             case OutputTypeTableConfiguration.Full:
-            {
-                // Define types and typeinfos
-                DeclareAllTypesAndTypeInfos();
+                foreach (var type in TypeTable.Types)
+                {
+                    CreateTypeInfoIfNotExists(type);
+                }
                 break;
-            }
             case OutputTypeTableConfiguration.Used:
-            {
-                // Define types and used type infos
-                DeclareAllTypesAndUsedTypeInfos();
-                // Types that are not marked as used will have type infos written when the type is requested
+                foreach (var type in TypeTable.Types)
+                {
+                    if (type.Used)
+                    {
+                        CreateTypeInfoIfNotExists(type);
+                    }
+                }
                 break;
-            }
             case OutputTypeTableConfiguration.None:
-            {
-                // Define types
-                DeclareAllTypes();
                 break;
-            }
         }
 
         // 3. Declare global variables
@@ -157,6 +163,13 @@ public static unsafe class LLVMBackend
         }
 
         // 5. Write type table
+        for (var i = 0; i < _typeInfos.Length; i++)
+        {
+            if (_typeInfos[i].Handle == IntPtr.Zero)
+            {
+                _typeInfos[i] = _null;
+            }
+        }
         var typeArray = CreateConstantArray(_pointerType, _typeInfoArrayType, _typeInfos, "____type_array");
         LLVM.SetInitializer(_typeTable, typeArray);
 
@@ -178,6 +191,20 @@ public static unsafe class LLVMBackend
         using var allValue = new MarshaledString("all");
         _framePointerAttribute = LLVM.CreateStringAttribute(_context, framePointer.Value, (uint)framePointer.Length, allValue.Value, (uint)allValue.Length);
 
+        _pointerType = LLVM.PointerTypeInContext(_context, 0);
+        _voidType = LLVM.VoidTypeInContext(_context);
+        _int1Type = LLVM.Int1TypeInContext(_context);
+        _int8Type = LLVM.Int8TypeInContext(_context);
+        _int16Type = LLVM.Int16TypeInContext(_context);
+        _int32Type = LLVM.Int32TypeInContext(_context);
+        _int64Type = LLVM.Int64TypeInContext(_context);
+        _floatType = LLVM.FloatTypeInContext(_context);
+        _doubleType = LLVM.DoubleTypeInContext(_context);
+        _null = LLVM.ConstNull(_pointerType);
+        _zeroInt = LLVMValueRef.CreateConstInt(_int32Type, 0);
+        _interfaceTypeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Interface, 0);
+        _functionTypeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Function, 0);
+
         if (BuildSettings.EmitDebug)
         {
             _emitDebug = true;
@@ -197,430 +224,108 @@ public static unsafe class LLVMBackend
             _debugTypes = new LLVMMetadataRef[TypeTable.Count];
             _debugFunctions = new LLVMMetadataRef[Program.Functions.Count];
         }
-
-        _pointerType = LLVM.PointerTypeInContext(_context, 0);
-        _null = LLVM.ConstNull(_pointerType);
     }
 
     private static void AddModuleFlag(string flagName, uint flagValue)
     {
         using var name = new MarshaledString(flagName);
-        var value = LLVM.ValueAsMetadata(LLVM.ConstInt(LLVM.Int32Type(), flagValue, 0));
+        var value = LLVM.ValueAsMetadata(LLVM.ConstInt(_int32Type, flagValue, 0));
         LLVM.AddModuleFlag(_module, LLVMModuleFlagBehavior.LLVMModuleFlagBehaviorWarning, name.Value, (UIntPtr)name.Length, value);
     }
 
     private static LLVMTypeRef CreateStruct(string typeName)
     {
-        var typeInfo = TypeChecker.GlobalScope.Types[typeName];
-        var typeStruct = _types[typeInfo.TypeIndex] = _context.CreateNamedStruct(typeInfo.Name);
-
-        if (_emitDebug)
-        {
-            CreateTemporaryDebugStructType((StructAst)typeInfo);
-        }
-        return typeStruct;
+        return GetLLVMType(TypeChecker.GlobalScope.Types[typeName]);
     }
 
-    private static void DeclareAllTypesAndTypeInfos()
+    private static LLVMTypeRef GetLLVMType(IType type)
     {
-        var interfaceQueue = new List<InterfaceAst>();
-        var structQueue = new List<StructAst>();
-        var unionQueue = new List<UnionAst>();
-
-        if (_emitDebug)
+        if (type == null || type.TypeKind == TypeKind.Void)
         {
-            foreach (var type in TypeTable.Types)
+            return _voidType;
+        }
+
+        var existing = _types[type.TypeIndex];
+        if (existing.Handle != IntPtr.Zero)
+        {
+            return existing;
+        }
+
+        switch (type)
+        {
+            case StructAst structAst:
             {
-                switch (type)
+                var namedStruct = _types[structAst.TypeIndex] = _context.CreateNamedStruct(structAst.Name);
+                if (structAst.Fields.Count > 0)
                 {
-                    case StructAst structAst:
-                        if (_types[structAst.TypeIndex].Handle == IntPtr.Zero)
-                        {
-                            _types[structAst.TypeIndex] = _context.CreateNamedStruct(structAst.Name);
-                        }
-                        CreateTypeInfo(_structTypeInfoType, structAst.TypeIndex);
-                        structQueue.Add(structAst);
-
-                        if (structAst.Fields.Any())
-                        {
-                            CreateTemporaryDebugStructType(structAst);
-                        }
-                        else
-                        {
-                            CreateDebugStructType(structAst);
-                        }
-                        break;
-                    case EnumAst enumAst:
-                        DeclareEnum(enumAst);
-                        DeclareEnumTypeInfo(enumAst);
-                        CreateDebugEnumType(enumAst);
-                        break;
-                    case PrimitiveAst primitive:
-                        DeclarePrimitive(primitive);
-                        DeclarePrimitiveTypeInfo(primitive);
-                        CreateDebugBasicType(primitive, primitive.Name);
-                        break;
-                    case PointerType pointerType:
-                        DeclarePointerType(pointerType);
-                        DeclarePointerTypeInfo(pointerType);
-                        CreatePointerDebugType(pointerType);
-                        break;
-                    case ArrayType arrayType:
-                        DeclareArrayType(arrayType);
-                        DeclareArrayTypeInfo(arrayType);
-                        CreateArrayDebugType(arrayType);
-                        break;
-                    case UnionAst union:
-                        DeclareUnion(union);
-                        CreateTypeInfo(_unionTypeInfoType, union.TypeIndex);
-                        CreateTemporaryDebugUnionType(union);
-                        unionQueue.Add(union);
-                        break;
-                    case CompoundType compoundType:
-                        DeclareCompoundTypeAndTypeInfo(compoundType);
-                        DeclareCompoundDebugType(compoundType);
-                        break;
-                    case InterfaceAst interfaceAst:
-                        CreateTypeInfo(_interfaceTypeInfoType, interfaceAst.TypeIndex);
-                        DeclareInterfaceDebugType(interfaceAst);
-                        interfaceQueue.Add(interfaceAst);
-                        break;
-                    case FunctionAst function:
-                        CreateFunctionTypeInfo(function);
-                        break;
+                    Span<LLVMTypeRef> structFields = stackalloc LLVMTypeRef[structAst.Fields.Count];
+                    for (var i = 0; i < structAst.Fields.Count; i++)
+                    {
+                        structFields[i] = GetLLVMType(structAst.Fields[i].Type);
+                    }
+                    namedStruct.StructSetBody(structFields, false);
                 }
+                return namedStruct;
             }
-        }
-        else
-        {
-            foreach (var type in TypeTable.Types)
-            {
-                switch (type)
+            case EnumAst enumAst:
+                return _types[enumAst.TypeIndex] = GetIntegerType(enumAst.BaseType.Size);
+            case PrimitiveAst primitive:
+                return _types[primitive.TypeIndex] = primitive.TypeKind switch
                 {
-                    case StructAst structAst:
-                        if (_types[structAst.TypeIndex].Handle == IntPtr.Zero)
-                        {
-                            _types[structAst.TypeIndex] = _context.CreateNamedStruct(structAst.Name);
-                        }
-                        CreateTypeInfo(_structTypeInfoType, structAst.TypeIndex);
-                        structQueue.Add(structAst);
-                        break;
-                    case EnumAst enumAst:
-                        DeclareEnum(enumAst);
-                        DeclareEnumTypeInfo(enumAst);
-                        break;
-                    case PrimitiveAst primitive:
-                        DeclarePrimitive(primitive);
-                        DeclarePrimitiveTypeInfo(primitive);
-                        break;
-                    case PointerType pointerType:
-                        DeclarePointerType(pointerType);
-                        DeclarePointerTypeInfo(pointerType);
-                        break;
-                    case ArrayType arrayType:
-                        DeclareArrayType(arrayType);
-                        DeclareArrayTypeInfo(arrayType);
-                        break;
-                    case UnionAst union:
-                        DeclareUnion(union);
-                        CreateTypeInfo(_unionTypeInfoType, union.TypeIndex);
-                        unionQueue.Add(union);
-                        break;
-                    case CompoundType compoundType:
-                        DeclareCompoundTypeAndTypeInfo(compoundType);
-                        break;
-                    case InterfaceAst interfaceAst:
-                        CreateTypeInfo(_interfaceTypeInfoType, interfaceAst.TypeIndex);
-                        interfaceQueue.Add(interfaceAst);
-                        break;
-                    case FunctionAst function:
-                        CreateFunctionTypeInfo(function);
-                        break;
+                    TypeKind.Void => _voidType,
+                    TypeKind.Boolean => _int1Type,
+                    TypeKind.Integer => GetIntegerType(primitive.Size),
+                    TypeKind.Float => primitive.Size == 4 ? _floatType : _doubleType,
+                    TypeKind.Type => _int32Type,
+                    _ => default
+                };
+            case PointerType pointerType:
+                return _types[pointerType.TypeIndex] = _pointerType;
+            case ArrayType arrayType:
+                return _types[arrayType.TypeIndex] = LLVM.ArrayType(GetLLVMType(arrayType.ElementType), arrayType.Length);
+            case UnionAst union:
+            {
+                var unionStruct = _types[union.TypeIndex] = _context.CreateNamedStruct(union.Name);
+                Span<LLVMTypeRef> fields = stackalloc[] { LLVMTypeRef.CreateArray(_int8Type, union.Size) };
+                unionStruct.StructSetBody(fields, false);
+                return unionStruct;
+            }
+            case CompoundType compoundType:
+            {
+                Span<LLVMTypeRef> types = stackalloc LLVMTypeRef[compoundType.Types.Length];
+                for (var i = 0; i < types.Length; i++)
+                {
+                    types[i] = GetLLVMType(compoundType.Types[i]);
                 }
+                return _types[compoundType.TypeIndex] = LLVMTypeRef.CreateStruct(types, true);
             }
-        }
-
-        foreach (var interfaceAst in interfaceQueue)
-        {
-            DeclareInterfaceTypeAndTypeInfo(interfaceAst);
-        }
-
-        foreach (var structAst in structQueue)
-        {
-            SetStructTypeFieldsAndTypeInfo(structAst);
-        }
-
-        if (_emitDebug)
-        {
-            foreach (var union in unionQueue)
-            {
-                DeclareUnionTypeInfo(union);
-                DeclareUnionDebugType(union);
-            }
-        }
-        else
-        {
-            foreach (var union in unionQueue)
-            {
-                DeclareUnionTypeInfo(union);
-            }
+            case InterfaceAst interfaceAst:
+                GetInterfaceType(interfaceAst);
+                return _pointerType;
+            case FunctionAst functionAst:
+                return _types[functionAst.TypeIndex] = _pointerType;
+            default:
+                Debug.Assert(false, $"Unhandled type {type.Name}");
+                return default;
         }
     }
 
-    private static void DeclareAllTypesAndUsedTypeInfos()
+    private static LLVMTypeRef GetInterfaceType(InterfaceAst interfaceAst)
     {
-        var interfaceQueue = new List<InterfaceAst>();
-        var structQueue = new List<StructAst>();
-        var unionQueue = new List<UnionAst>();
-
-        if (_emitDebug)
+        var existing = _interfaceTypes[interfaceAst.TypeIndex];
+        if (existing.Handle != IntPtr.Zero)
         {
-            foreach (var type in TypeTable.Types)
-            {
-                if (type.Used)
-                {
-                    CreateTypeInfoIfNotExists(type);
-                }
-                switch (type)
-                {
-                    case StructAst structAst:
-                        if (_types[structAst.TypeIndex].Handle == IntPtr.Zero)
-                        {
-                            _types[structAst.TypeIndex] = _context.CreateNamedStruct(structAst.Name);
-                        }
-
-                        if (structAst.Fields.Any())
-                        {
-                            structQueue.Add(structAst);
-                            CreateTemporaryDebugStructType(structAst);
-                        }
-                        else
-                        {
-                            CreateDebugStructType(structAst);
-                        }
-                        break;
-                    case EnumAst enumAst:
-                        DeclareEnum(enumAst);
-                        CreateDebugEnumType(enumAst);
-                        break;
-                    case PrimitiveAst primitive:
-                        DeclarePrimitive(primitive);
-                        CreateDebugBasicType(primitive, primitive.Name);
-                        break;
-                    case PointerType pointerType:
-                        DeclarePointerType(pointerType);
-                        CreatePointerDebugType(pointerType);
-                        break;
-                    case ArrayType arrayType:
-                        DeclareArrayType(arrayType);
-                        CreateArrayDebugType(arrayType);
-                        break;
-                    case UnionAst union:
-                        DeclareUnion(union);
-                        CreateTemporaryDebugUnionType(union);
-                        unionQueue.Add(union);
-                        break;
-                    case CompoundType compoundType:
-                        DeclareCompoundType(compoundType);
-                        DeclareCompoundDebugType(compoundType);
-                        break;
-                    case InterfaceAst interfaceAst:
-                        DeclareInterfaceDebugType(interfaceAst);
-                        interfaceQueue.Add(interfaceAst);
-                        break;
-                }
-            }
-        }
-        else
-        {
-            foreach (var type in TypeTable.Types)
-            {
-                if (type.Used)
-                {
-                    CreateTypeInfoIfNotExists(type);
-                }
-                switch (type)
-                {
-                    case StructAst structAst:
-                        if (_types[structAst.TypeIndex].Handle == IntPtr.Zero)
-                        {
-                            _types[structAst.TypeIndex] = _context.CreateNamedStruct(structAst.Name);
-                        }
-
-                        if (structAst.Fields.Any())
-                        {
-                            structQueue.Add(structAst);
-                        }
-                        break;
-                    case EnumAst enumAst:
-                        DeclareEnum(enumAst);
-                        break;
-                    case PrimitiveAst primitive:
-                        DeclarePrimitive(primitive);
-                        break;
-                    case PointerType pointerType:
-                        DeclarePointerType(pointerType);
-                        break;
-                    case ArrayType arrayType:
-                        DeclareArrayType(arrayType);
-                        break;
-                    case UnionAst union:
-                        DeclareUnion(union);
-                        break;
-                    case CompoundType compoundType:
-                        DeclareCompoundType(compoundType);
-                        break;
-                    case InterfaceAst interfaceAst:
-                        interfaceQueue.Add(interfaceAst);
-                        break;
-                }
-            }
+            return existing;
         }
 
-        foreach (var interfaceAst in interfaceQueue)
+        _types[interfaceAst.TypeIndex] = _pointerType;
+        Span<LLVMTypeRef> argumentTypes = stackalloc LLVMTypeRef[interfaceAst.Arguments.Count];
+        for (var arg = 0; arg < argumentTypes.Length; arg++)
         {
-            DeclareInterfaceType(interfaceAst);
+            argumentTypes[arg] = GetLLVMType(interfaceAst.Arguments[arg].Type);
         }
 
-        foreach (var structAst in structQueue)
-        {
-            SetStructTypeFields(structAst);
-        }
-
-        foreach (var union in unionQueue)
-        {
-            DeclareUnionDebugType(union);
-        }
-
-        for (var i = 0; i < _typeInfos.Length; i++)
-        {
-            if (_typeInfos[i].Handle == IntPtr.Zero)
-            {
-                _typeInfos[i] = _null;
-            }
-        }
-    }
-
-    private static void DeclareAllTypes()
-    {
-        for (var i = 0; i < _typeInfos.Length; i++)
-        {
-            _typeInfos[i] = _null;
-        }
-        var interfaceQueue = new List<InterfaceAst>();
-        var structQueue = new List<StructAst>();
-        var unionQueue = new List<UnionAst>();
-
-        if (_emitDebug)
-        {
-            foreach (var type in TypeTable.Types)
-            {
-                switch (type)
-                {
-                    case StructAst structAst:
-                        if (_types[structAst.TypeIndex].Handle == IntPtr.Zero)
-                        {
-                            _types[structAst.TypeIndex] = _context.CreateNamedStruct(structAst.Name);
-                        }
-
-                        if (structAst.Fields.Any())
-                        {
-                            structQueue.Add(structAst);
-                            CreateTemporaryDebugStructType(structAst);
-                        }
-                        else
-                        {
-                            CreateDebugStructType(structAst);
-                        }
-                        break;
-                    case EnumAst enumAst:
-                        DeclareEnum(enumAst);
-                        CreateDebugEnumType(enumAst);
-                        break;
-                    case PrimitiveAst primitive:
-                        DeclarePrimitive(primitive);
-                        CreateDebugBasicType(primitive, primitive.Name);
-                        break;
-                    case PointerType pointerType:
-                        DeclarePointerType(pointerType);
-                        CreatePointerDebugType(pointerType);
-                        break;
-                    case ArrayType arrayType:
-                        DeclareArrayType(arrayType);
-                        CreateArrayDebugType(arrayType);
-                        break;
-                    case UnionAst union:
-                        DeclareUnion(union);
-                        CreateTemporaryDebugUnionType(union);
-                        unionQueue.Add(union);
-                        break;
-                    case CompoundType compoundType:
-                        DeclareCompoundType(compoundType);
-                        DeclareCompoundDebugType(compoundType);
-                        break;
-                    case InterfaceAst interfaceAst:
-                        DeclareInterfaceDebugType(interfaceAst);
-                        interfaceQueue.Add(interfaceAst);
-                        break;
-                }
-            }
-        }
-        else
-        {
-            foreach (var type in TypeTable.Types)
-            {
-                switch (type)
-                {
-                    case StructAst structAst:
-                        if (_types[structAst.TypeIndex].Handle == IntPtr.Zero)
-                        {
-                            _types[structAst.TypeIndex] = _context.CreateNamedStruct(structAst.Name);
-                        }
-
-                        if (structAst.Fields.Any())
-                        {
-                            structQueue.Add(structAst);
-                        }
-                        break;
-                    case EnumAst enumAst:
-                        DeclareEnum(enumAst);
-                        break;
-                    case PrimitiveAst primitive:
-                        DeclarePrimitive(primitive);
-                        break;
-                    case PointerType pointerType:
-                        DeclarePointerType(pointerType);
-                        break;
-                    case ArrayType arrayType:
-                        DeclareArrayType(arrayType);
-                        break;
-                    case UnionAst union:
-                        DeclareUnion(union);
-                        break;
-                    case CompoundType compoundType:
-                        DeclareCompoundType(compoundType);
-                        break;
-                    case InterfaceAst interfaceAst:
-                        interfaceQueue.Add(interfaceAst);
-                        break;
-                }
-            }
-        }
-
-        foreach (var interfaceAst in interfaceQueue)
-        {
-            DeclareInterfaceType(interfaceAst);
-        }
-
-        foreach (var structAst in structQueue)
-        {
-            SetStructTypeFields(structAst);
-        }
-
-        foreach (var union in unionQueue)
-        {
-            DeclareUnionDebugType(union);
-        }
+        return _interfaceTypes[interfaceAst.TypeIndex] = LLVMTypeRef.CreateFunction(GetLLVMType(interfaceAst.ReturnType), argumentTypes, false);
     }
 
     private static LLVMValueRef CreateTypeInfoIfNotExists(IType type)
@@ -644,8 +349,8 @@ public static unsafe class LLVMBackend
                 break;
             case PointerType pointerType:
                 var typeName = GetString(pointerType.Name);
-                var typeKind = LLVM.ConstInt(LLVM.Int32Type(), (uint)TypeKind.Pointer, 0);
-                var typeSize = LLVM.ConstInt(LLVM.Int32Type(), 8, 0);
+                var typeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Pointer, 0);
+                var typeSize = LLVM.ConstInt(_int32Type, 8, 0);
 
                 typeInfo = CreateTypeInfo(_pointerTypeInfoType, pointerType.TypeIndex);
 
@@ -741,7 +446,7 @@ public static unsafe class LLVMBackend
         SetPrivateConstant(arrayGlobal);
         LLVM.SetInitializer(arrayGlobal, array);
 
-        var length = LLVM.ConstInt(LLVM.Int64Type(), (ulong)data.Length, 0);
+        var length = LLVM.ConstInt(_int64Type, (ulong)data.Length, 0);
         Span<LLVMValueRef> arrayFields = stackalloc LLVMValueRef[] {length, arrayGlobal};
         return LLVMValueRef.CreateConstNamedStruct(arrayType, arrayFields);
     }
@@ -754,8 +459,8 @@ public static unsafe class LLVMBackend
     private static void DeclareEnumTypeInfo(EnumAst enumAst)
     {
         var typeName = GetString(enumAst.Name);
-        var typeKind = LLVM.ConstInt(LLVM.Int32Type(), (uint)TypeKind.Enum, 0);
-        var typeSize = LLVM.ConstInt(LLVM.Int32Type(), enumAst.Size, 0);
+        var typeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Enum, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, enumAst.Size, 0);
 
         Span<LLVMValueRef> enumValueRefs = stackalloc LLVMValueRef[enumAst.Values.Count];
         foreach (var (name, value) in enumAst.Values)
@@ -773,7 +478,7 @@ public static unsafe class LLVMBackend
     private static LLVMValueRef CreateEnumValue(string name, EnumValueAst value)
     {
         var enumValueNameString = GetString(name);
-        var enumValue = LLVM.ConstInt(LLVM.Int64Type(), (ulong)value.Value, 0);
+        var enumValue = LLVM.ConstInt(_int64Type, (ulong)value.Value, 0);
 
         Span<LLVMValueRef> enumValueFields = stackalloc LLVMValueRef[] {enumValueNameString, enumValue};
         return LLVMValueRef.CreateConstNamedStruct(_enumValueType, enumValueFields);
@@ -783,11 +488,11 @@ public static unsafe class LLVMBackend
     {
         _types[primitive.TypeIndex] = primitive.TypeKind switch
         {
-            TypeKind.Void => LLVM.VoidType(),
-            TypeKind.Boolean => LLVM.Int1Type(),
+            TypeKind.Void => _voidType,
+            TypeKind.Boolean => _int1Type,
             TypeKind.Integer => GetIntegerType(primitive.Size),
-            TypeKind.Float => primitive.Size == 4 ? LLVM.FloatType() : LLVM.DoubleType(),
-            TypeKind.Type => LLVM.Int32Type(),
+            TypeKind.Float => primitive.Size == 4 ? _floatType : _doubleType,
+            TypeKind.Type => _int32Type,
             _ => null
         };
     }
@@ -795,12 +500,12 @@ public static unsafe class LLVMBackend
     private static void DeclarePrimitiveTypeInfo(PrimitiveAst primitive)
     {
         var typeName = GetString(primitive.Name);
-        var typeKind = LLVM.ConstInt(LLVM.Int32Type(), (uint)primitive.TypeKind, 0);
-        var typeSize = LLVM.ConstInt(LLVM.Int32Type(), primitive.Size, 0);
+        var typeKind = LLVM.ConstInt(_int32Type, (uint)primitive.TypeKind, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, primitive.Size, 0);
 
         if (primitive.TypeKind == TypeKind.Integer)
         {
-            var signed = LLVM.ConstInt(LLVM.Int1Type(), (byte)(primitive.Signed ? 1 : 0), 0);
+            var signed = LLVM.ConstInt(_int1Type, (byte)(primitive.Signed ? 1 : 0), 0);
             Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, typeKind, typeSize, signed};
             CreateAndSetTypeInfo(_integerTypeInfoType, fields, primitive.TypeIndex);
         }
@@ -819,8 +524,8 @@ public static unsafe class LLVMBackend
     private static void DeclarePointerTypeInfo(PointerType pointerType)
     {
         var typeName = GetString(pointerType.Name);
-        var typeKind = LLVM.ConstInt(LLVM.Int32Type(), (uint)TypeKind.Pointer, 0);
-        var typeSize = LLVM.ConstInt(LLVM.Int32Type(), 8, 0);
+        var typeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Pointer, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, 8, 0);
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, typeKind, typeSize, _typeInfos[pointerType.PointedType.TypeIndex]};
         CreateAndSetTypeInfo(_pointerTypeInfoType, fields, pointerType.TypeIndex);
@@ -834,9 +539,9 @@ public static unsafe class LLVMBackend
     private static void DeclareArrayTypeInfo(ArrayType arrayType)
     {
         var typeName = GetString(arrayType.Name);
-        var typeKind = LLVM.ConstInt(LLVM.Int32Type(), (uint)TypeKind.CArray, 0);
-        var typeSize = LLVM.ConstInt(LLVM.Int32Type(), arrayType.Size, 0);
-        var arrayLength = LLVM.ConstInt(LLVM.Int32Type(), arrayType.Length, 0);
+        var typeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.CArray, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, arrayType.Size, 0);
+        var arrayLength = LLVM.ConstInt(_int32Type, arrayType.Length, 0);
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, typeKind, typeSize, arrayLength, _typeInfos[arrayType.ElementType.TypeIndex]};
         CreateAndSetTypeInfo(_arrayTypeInfoType, fields, arrayType.TypeIndex);
@@ -846,7 +551,7 @@ public static unsafe class LLVMBackend
     {
         var type = _types[union.TypeIndex] = _context.CreateNamedStruct(union.Name);
 
-        Span<LLVMTypeRef> fields = stackalloc []{LLVMTypeRef.CreateArray(LLVM.Int8Type(), union.Size)};
+        Span<LLVMTypeRef> fields = stackalloc []{LLVMTypeRef.CreateArray(_int8Type, union.Size)};
         type.StructSetBody(fields, false);
     }
 
@@ -871,8 +576,8 @@ public static unsafe class LLVMBackend
     {
         var typeName = GetString(union.Name);
 
-        var typeKind = LLVM.ConstInt(LLVM.Int32Type(), (uint)TypeKind.Union, 0);
-        var typeSize = LLVM.ConstInt(LLVM.Int32Type(), union.Size, 0);
+        var typeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Union, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, union.Size, 0);
         var unionFieldsArray = CreateConstantArray(_unionFieldType, _unionFieldArrayType, unionFields, "____union_fields");
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, typeKind, typeSize, unionFieldsArray};
@@ -914,8 +619,8 @@ public static unsafe class LLVMBackend
     private static void DeclareCompoundTypeInfo(CompoundType compoundType, Span<LLVMValueRef> typeInfos)
     {
         var typeName = GetString(compoundType.Name);
-        var typeKind = LLVM.ConstInt(LLVM.Int32Type(), (uint)TypeKind.Compound, 0);
-        var typeSize = LLVM.ConstInt(LLVM.Int32Type(), compoundType.Size, 0);
+        var typeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Compound, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, compoundType.Size, 0);
         var typeInfoArray = CreateConstantArray(_typeInfoType, _typeInfoArrayType, typeInfos, "____compound_types");
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, typeKind, typeSize, typeInfoArray};
@@ -961,7 +666,7 @@ public static unsafe class LLVMBackend
     {
         var typeName = GetString(interfaceAst.Name);
         var arguments = argumentValues.Length == 0 ? _defaultArguments : CreateConstantArray(_argumentType, _argumentArrayType, argumentValues, "____arguments");
-        Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, InterfaceTypeKind, ZeroInt, returnType, arguments};
+        Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, _interfaceTypeKind, _zeroInt, returnType, arguments};
 
         var typeInfoStruct = LLVMValueRef.CreateConstNamedStruct(_interfaceTypeInfoType, fields);
         LLVM.SetInitializer(_typeInfos[interfaceAst.TypeIndex], typeInfoStruct);
@@ -1045,7 +750,7 @@ public static unsafe class LLVMBackend
     private static LLVMValueRef GetStructFieldTypeInfo(StructFieldAst field, LLVMValueRef fieldTypeInfo)
     {
         var fieldNameString = GetString(field.Name);
-        var fieldOffset = LLVM.ConstInt(LLVM.Int32Type(), field.Offset, 0);
+        var fieldOffset = LLVM.ConstInt(_int32Type, field.Offset, 0);
         var fieldAttributes = MakeAttributes(field.Attributes, "____field_attributes");
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[] {fieldNameString, fieldOffset, fieldTypeInfo, fieldAttributes};
@@ -1055,8 +760,8 @@ public static unsafe class LLVMBackend
     private static void SetStructTypeInfo(StructAst structAst, LLVMValueRef structTypeInfoFields)
     {
         var typeName = GetString(structAst.Name);
-        var typeKind = LLVM.ConstInt(LLVM.Int32Type(), (uint)structAst.TypeKind, 0);
-        var typeSize = LLVM.ConstInt(LLVM.Int32Type(), structAst.Size, 0);
+        var typeKind = LLVM.ConstInt(_int32Type, (uint)structAst.TypeKind, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, structAst.Size, 0);
         var attributes = MakeAttributes(structAst.Attributes, "____struct_attributes");
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, typeKind, typeSize, structTypeInfoFields, attributes};
@@ -1094,7 +799,7 @@ public static unsafe class LLVMBackend
         var typeNameString = GetString(function.Name);
         var arguments = argumentValues.Length == 0 ? _defaultArguments : CreateConstantArray(_argumentType, _argumentArrayType, argumentValues, "____arguments");
         var attributes = MakeAttributes(function.Attributes, "____function_attributes");
-        Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeNameString, FunctionTypeKind, ZeroInt, returnType, arguments, attributes};
+        Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeNameString, _functionTypeKind, _zeroInt, returnType, arguments, attributes};
 
         CreateAndSetTypeInfo(_functionTypeInfoType, fields, function.TypeIndex);
     }
@@ -1123,11 +828,11 @@ public static unsafe class LLVMBackend
     {
         return size switch
         {
-            1 => LLVM.Int8Type(),
-            2 => LLVM.Int16Type(),
-            4 => LLVM.Int32Type(),
-            8 => LLVM.Int64Type(),
-            _ => LLVM.Int32Type()
+            1 => _int8Type,
+            2 => _int16Type,
+            4 => _int32Type,
+            8 => _int64Type,
+            _ => _int32Type
         };
     }
 
@@ -1151,13 +856,13 @@ public static unsafe class LLVMBackend
             // Get the argument types and create debug symbols
             Span<LLVMTypeRef> argumentTypes = stackalloc LLVMTypeRef[argumentCount];
             Span<LLVMMetadataRef> debugArgumentTypes = stackalloc LLVMMetadataRef[argumentCount + 1];
-            debugArgumentTypes[0] = _debugTypes[function.Source.ReturnType.TypeIndex];
+            debugArgumentTypes[0] = GetDebugType(function.Source.ReturnType);
 
             for (var i = 0; i < argumentCount; i++)
             {
-                var argumentType = sourceArguments[i].Type.TypeIndex;
-                argumentTypes[i] = _types[argumentType];
-                debugArgumentTypes[i + 1] = _debugTypes[argumentType];
+                var argumentType = sourceArguments[i].Type;
+                argumentTypes[i] = GetLLVMType(argumentType);
+                debugArgumentTypes[i + 1] = GetDebugType(argumentType);
             }
 
             var file = _debugFiles[function.Source.FileIndex];
@@ -1165,7 +870,7 @@ public static unsafe class LLVMBackend
             var debugFunction = _debugFunctions[function.Source.FunctionIndex] = _debugBuilder.CreateFunction(file, function.Source.Name, name, file, function.Source.Line, debugFunctionType, 0, 1, function.Source.Line, LLVMDIFlags.LLVMDIFlagPrototyped, 0);
 
             // Declare the function
-            var functionType = _functionTypes[function.Source.FunctionIndex] = LLVMTypeRef.CreateFunction(_types[function.Source.ReturnType.TypeIndex], argumentTypes, varargs);
+            var functionType = _functionTypes[function.Source.FunctionIndex] = LLVMTypeRef.CreateFunction(GetLLVMType(function.Source.ReturnType), argumentTypes, varargs);
             functionPointer = _module.AddFunction(name, functionType);
             LLVM.SetSubprogram(functionPointer, debugFunction);
         }
@@ -1218,9 +923,9 @@ public static unsafe class LLVMBackend
         Span<LLVMTypeRef> argumentTypes = stackalloc LLVMTypeRef[argumentCount];
         for (var i = 0; i < argumentCount; i++)
         {
-            argumentTypes[i] = _types[sourceArguments[i].Type.TypeIndex];
+            argumentTypes[i] = GetLLVMType(sourceArguments[i].Type);
         }
-        return _functionTypes[function.FunctionIndex] = LLVMTypeRef.CreateFunction(_types[function.ReturnType.TypeIndex], argumentTypes, varargs);
+        return _functionTypes[function.FunctionIndex] = LLVMTypeRef.CreateFunction(GetLLVMType(function.ReturnType), argumentTypes, varargs);
     }
 
     private static LLVMValueRef GetOrCreateFunctionDefinition(int functionIndex)
@@ -1247,11 +952,11 @@ public static unsafe class LLVMBackend
         {
             if (allocation.Array)
             {
-                allocations[allocation.Index] = _builder.BuildAlloca(LLVM.ArrayType(_types[allocation.Type.TypeIndex], allocation.ArrayLength));
+                allocations[allocation.Index] = _builder.BuildAlloca(LLVM.ArrayType(GetLLVMType(allocation.Type), allocation.ArrayLength));
             }
             else
             {
-                allocations[allocation.Index] = _builder.BuildAlloca(_types[allocation.Type.TypeIndex]);
+                allocations[allocation.Index] = _builder.BuildAlloca(GetLLVMType(allocation.Type));
             }
         }
 
@@ -1361,7 +1066,7 @@ public static unsafe class LLVMBackend
                     case InstructionType.LoadPointer:
                     {
                         var value = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        values[instruction.ValueIndex] = _builder.BuildLoad2(_types[instruction.LoadType.TypeIndex], value);
+                        values[instruction.ValueIndex] = _builder.BuildLoad2(GetLLVMType(instruction.LoadType), value);
                         break;
                     }
                     case InstructionType.Store:
@@ -1375,15 +1080,15 @@ public static unsafe class LLVMBackend
                     {
                         if (_memset == null)
                         {
-                            Span<LLVMTypeRef> argumentTypes = stackalloc LLVMTypeRef[]{_pointerType, LLVM.Int8Type(), LLVM.Int32Type(), LLVM.Int1Type()};
-                            _memsetType = LLVMTypeRef.CreateFunction(LLVM.VoidType(), argumentTypes, false);
+                            Span<LLVMTypeRef> argumentTypes = stackalloc LLVMTypeRef[]{_pointerType, _int8Type, _int32Type, _int1Type};
+                            _memsetType = LLVMTypeRef.CreateFunction(_voidType, argumentTypes, false);
                             _memset = _module.AddFunction("llvm.memset.inline.p0.i32", _memsetType);
                         }
 
                         var pointer = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var zero = LLVMValueRef.CreateConstInt(LLVM.Int8Type(), 0, false);
-                        var length = LLVMValueRef.CreateConstInt(LLVM.Int32Type(), (ulong)instruction.Int, false);
-                        var volatileFlag = LLVMValueRef.CreateConstInt(LLVM.Int1Type(), 0, false);
+                        var zero = LLVMValueRef.CreateConstInt(_int8Type, 0, false);
+                        var length = LLVMValueRef.CreateConstInt(_int32Type, (ulong)instruction.Int, false);
+                        var volatileFlag = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
                         Span<LLVMValueRef> arguments = stackalloc []{pointer, zero, length, volatileFlag};
                         _builder.BuildCall2(_memsetType, _memset, arguments, string.Empty);
                         break;
@@ -1400,7 +1105,7 @@ public static unsafe class LLVMBackend
                     case InstructionType.GetStructPointer:
                     {
                         var pointer = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        values[instruction.ValueIndex] = _builder.BuildStructGEP2(_types[instruction.LoadType.TypeIndex], pointer, (uint)instruction.Index);
+                        values[instruction.ValueIndex] = _builder.BuildStructGEP2(GetLLVMType(instruction.LoadType), pointer, (uint)instruction.Index);
                         break;
                     }
                     case InstructionType.GetUnionPointer:
@@ -1423,7 +1128,7 @@ public static unsafe class LLVMBackend
                     case InstructionType.CallFunctionPointer:
                     {
                         var callFunction = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var callFunctionType = _interfaceTypes[instruction.Value1.Type.TypeIndex];
+                        var callFunctionType = GetInterfaceType((InterfaceAst)instruction.Value1.Type);
                         Debug.Assert(callFunctionType != null);
                         Span<LLVMValueRef> arguments = stackalloc LLVMValueRef[instruction.Value2.Values.Length];
                         for (var i = 0; i < instruction.Value2.Values.Length; i++)
@@ -1494,7 +1199,7 @@ public static unsafe class LLVMBackend
                             {
                                 var inputValue = instruction.Value1.Values[i];
                                 arguments[i] = GetValue(inputValue, values, allocations, functionPointer);
-                                argumentTypes[i++] = _types[inputValue.Type.TypeIndex];
+                                argumentTypes[i++] = GetLLVMType(inputValue.Type);
                                 constraintString.AppendFormat("{{{0}}},", register);
                             }
                             constraintString.Remove(constraintString.Length-1, 1);
@@ -1520,7 +1225,7 @@ public static unsafe class LLVMBackend
                                 assemblyString.Append(";\n");
                             }
 
-                            var assemblyBodyType = LLVMTypeRef.CreateFunction(LLVM.VoidType(), argumentTypes, false);
+                            var assemblyBodyType = LLVMTypeRef.CreateFunction(_voidType, argumentTypes, false);
                             BuildAssemblyCall(assemblyString.ToString(), constraintString.ToString(), assemblyBodyType, arguments);
                         }
 
@@ -1538,7 +1243,7 @@ public static unsafe class LLVMBackend
                                 var outputValue = instruction.Value2.Values[i];
                                 arguments[i] = GetValue(outputValue, values, allocations, functionPointer);
                                 var type = outputValue.Type;
-                                var pointedType = _types[type.TypeIndex];
+                                var pointedType = GetLLVMType(type);
                                 argumentTypes[i] = _pointerType;
                                 argumentElementTypes[i] = LLVM.CreateTypeAttribute(_context, _elementTypeAttributeKind, pointedType);
 
@@ -1570,7 +1275,7 @@ public static unsafe class LLVMBackend
                             }
                             constraintString.Remove(constraintString.Length-1, 1);
 
-                            var assemblyOutputType = LLVMTypeRef.CreateFunction(LLVM.VoidType(), argumentTypes, false);
+                            var assemblyOutputType = LLVMTypeRef.CreateFunction(_voidType, argumentTypes, false);
                             var call = BuildAssemblyCall(assemblyString.ToString(), constraintString.ToString(), assemblyOutputType, arguments, LLVMInlineAsmDialect.LLVMInlineAsmDialectATT);
 
                             for (i = 0; i < argumentElementTypes.Length; i++)
@@ -1584,7 +1289,7 @@ public static unsafe class LLVMBackend
                     case InstructionType.UnsignedIntegerToIntegerExtend:
                     {
                         var value = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var targetType = _types[instruction.Value2.Type.TypeIndex];
+                        var targetType = GetLLVMType(instruction.Value2.Type);
                         values[instruction.ValueIndex] = _builder.BuildSExtOrBitCast(value, targetType);
                         break;
                     }
@@ -1592,7 +1297,7 @@ public static unsafe class LLVMBackend
                     case InstructionType.IntegerToUnsignedIntegerExtend:
                     {
                         var value = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var targetType = _types[instruction.Value2.Type.TypeIndex];
+                        var targetType = GetLLVMType(instruction.Value2.Type);
                         values[instruction.ValueIndex] = _builder.BuildZExtOrBitCast(value, targetType);
                         break;
                     }
@@ -1602,42 +1307,42 @@ public static unsafe class LLVMBackend
                     case InstructionType.IntegerToUnsignedIntegerTruncate:
                     {
                         var value = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var targetType = _types[instruction.Value2.Type.TypeIndex];
+                        var targetType = GetLLVMType(instruction.Value2.Type);
                         values[instruction.ValueIndex] = _builder.BuildTrunc(value, targetType);
                         break;
                     }
                     case InstructionType.IntegerToFloatCast:
                     {
                         var value = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var targetType = _types[instruction.Value2.Type.TypeIndex];
+                        var targetType = GetLLVMType(instruction.Value2.Type);
                         values[instruction.ValueIndex] = _builder.BuildSIToFP(value, targetType);
                         break;
                     }
                     case InstructionType.UnsignedIntegerToFloatCast:
                     {
                         var value = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var targetType = _types[instruction.Value2.Type.TypeIndex];
+                        var targetType = GetLLVMType(instruction.Value2.Type);
                         values[instruction.ValueIndex] = _builder.BuildUIToFP(value, targetType);
                         break;
                     }
                     case InstructionType.FloatCast:
                     {
                         var value = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var targetType = _types[instruction.Value2.Type.TypeIndex];
+                        var targetType = GetLLVMType(instruction.Value2.Type);
                         values[instruction.ValueIndex] = _builder.BuildFPCast(value, targetType);
                         break;
                     }
                     case InstructionType.FloatToIntegerCast:
                     {
                         var value = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var targetType = _types[instruction.Value2.Type.TypeIndex];
+                        var targetType = GetLLVMType(instruction.Value2.Type);
                         values[instruction.ValueIndex] = _builder.BuildFPToSI(value, targetType);
                         break;
                     }
                     case InstructionType.FloatToUnsignedIntegerCast:
                     {
                         var value = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var targetType = _types[instruction.Value2.Type.TypeIndex];
+                        var targetType = GetLLVMType(instruction.Value2.Type);
                         values[instruction.ValueIndex] = _builder.BuildFPToUI(value, targetType);
                         break;
                     }
@@ -1649,14 +1354,14 @@ public static unsafe class LLVMBackend
                     case InstructionType.PointerToIntegerCast:
                     {
                         var value = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var targetType = _types[instruction.Value2.Type.TypeIndex];
+                        var targetType = GetLLVMType(instruction.Value2.Type);
                         values[instruction.ValueIndex] = _builder.BuildPtrToInt(value, targetType);
                         break;
                     }
                     case InstructionType.IntegerToPointerCast:
                     {
                         var value = GetValue(instruction.Value1, values, allocations, functionPointer);
-                        var targetType = _types[instruction.Value2.Type.TypeIndex];
+                        var targetType = GetLLVMType(instruction.Value2.Type);
                         values[instruction.ValueIndex] = _builder.BuildIntToPtr(value, targetType);
                         break;
                     }
@@ -1670,7 +1375,7 @@ public static unsafe class LLVMBackend
                         var pointer = GetValue(instruction.Value1, values, allocations, functionPointer);
                         var length = GetValue(instruction.Value2, values, allocations, functionPointer);
 
-                        var elementType =_types[instruction.LoadType.TypeIndex];
+                        var elementType = GetLLVMType(instruction.LoadType);
                         var arrayData = _builder.BuildArrayAlloca(elementType, length);
                         _builder.BuildStore(arrayData, pointer);
                         break;
@@ -1985,7 +1690,7 @@ public static unsafe class LLVMBackend
                         var result = _builder.BuildAShr(lhs, rhs);
 
                         var type = instruction.Value1.Type;
-                        var maskSize = LLVMValueRef.CreateConstInt(_types[type.TypeIndex], type.Size * 8, false);
+                        var maskSize = LLVMValueRef.CreateConstInt(GetLLVMType(type), type.Size * 8, false);
                         var maskShift = _builder.BuildSub(maskSize, rhs);
 
                         var mask = _builder.BuildShl(lhs, maskShift);
@@ -2000,7 +1705,7 @@ public static unsafe class LLVMBackend
                         var result = _builder.BuildShl(lhs, rhs);
 
                         var type = instruction.Value1.Type;
-                        var maskSize = LLVMValueRef.CreateConstInt(_types[type.TypeIndex], type.Size * 8, false);
+                        var maskSize = LLVMValueRef.CreateConstInt(GetLLVMType(type), type.Size * 8, false);
                         var maskShift = _builder.BuildSub(maskSize, rhs);
 
                         var mask = _builder.BuildAShr(lhs, maskShift);
@@ -2016,12 +1721,11 @@ public static unsafe class LLVMBackend
                     }
                     case InstructionType.DebugDeclareParameter when _emitDebug:
                     {
-                        var argument = LLVM.GetParam(functionPointer, (uint)instruction.Index);
                         var functionArg = function.Source.Arguments[instruction.Index];
 
                         using var argName = new MarshaledString(functionArg.Name);
 
-                        var debugType = _debugTypes[functionArg.Type.TypeIndex];
+                        var debugType = GetDebugType(functionArg.Type);
                         var debugVariable = LLVM.DIBuilderCreateParameterVariable(_debugBuilder, debugBlock, argName.Value, (UIntPtr)argName.Length, (uint)instruction.Index+1, file, functionArg.Line, debugType, 0, LLVMDIFlags.LLVMDIFlagZero);
                         var location = LLVM.DIBuilderCreateDebugLocation(_context, functionArg.Line, functionArg.Column, debugBlock, null);
 
@@ -2033,7 +1737,7 @@ public static unsafe class LLVMBackend
                         using var name = new MarshaledString(instruction.String);
 
                         var scope = (ScopeAst)instruction.Scope;
-                        var debugVariable = LLVM.DIBuilderCreateAutoVariable(_debugBuilder, debugBlock, name.Value, (UIntPtr)name.Length, _debugFiles[scope.FileIndex], instruction.Source.Line, _debugTypes[instruction.Value1.Type.TypeIndex], 0, LLVMDIFlags.LLVMDIFlagZero, 0);
+                        var debugVariable = LLVM.DIBuilderCreateAutoVariable(_debugBuilder, debugBlock, name.Value, (UIntPtr)name.Length, _debugFiles[scope.FileIndex], instruction.Source.Line, GetDebugType(instruction.Value1.Type), 0, LLVMDIFlags.LLVMDIFlagZero, 0);
                         var location = LLVM.GetCurrentDebugLocation2(_builder);
                         var variable = GetValue(instruction.Value1, values, allocations, functionPointer);
 
@@ -2070,7 +1774,8 @@ public static unsafe class LLVMBackend
             case InstructionValueType.Null:
                 return _null;
             case InstructionValueType.TypeInfo:
-                return _typeInfos[value.ValueIndex];
+                var typeInfoVal = _typeInfos[value.ValueIndex];
+                return typeInfoVal.Handle != IntPtr.Zero ? typeInfoVal : _null;
             case InstructionValueType.Function:
                 return GetOrCreateFunctionDefinition(value.ValueIndex);
             case InstructionValueType.FileName:
@@ -2092,13 +1797,13 @@ public static unsafe class LLVMBackend
         var globalVariable = Program.GlobalVariables[index];
         if (globalVariable.Array)
         {
-            var elementType = _types[globalVariable.Type.TypeIndex];
-            global = _module.AddGlobal(LLVM.ArrayType(elementType, globalVariable.ArrayLength), globalVariable.Name);
+            var elementType = GetLLVMType(globalVariable.Type);
+            var arrayType = LLVM.ArrayType(elementType, globalVariable.ArrayLength);
+            global = _module.AddGlobal(arrayType, globalVariable.Name);
 
             if (globalVariable.InitialValue == null)
             {
-                var constArray = GetDefaultArrayValue(globalVariable.Type, elementType, (int)globalVariable.ArrayLength);
-                LLVM.SetInitializer(global, constArray);
+                LLVM.SetInitializer(global, LLVM.ConstNull(arrayType));
             }
             else
             {
@@ -2108,7 +1813,7 @@ public static unsafe class LLVMBackend
         }
         else
         {
-            global = _module.AddGlobal(_types[globalVariable.Type.TypeIndex], globalVariable.Name);
+            global = _module.AddGlobal(GetLLVMType(globalVariable.Type), globalVariable.Name);
 
             var initialValue = globalVariable.InitialValue != null
                 ? GetConstantValue(globalVariable.InitialValue)
@@ -2120,7 +1825,7 @@ public static unsafe class LLVMBackend
         {
             using var name = new MarshaledString(globalVariable.Name);
             var file = _debugFiles[globalVariable.FileIndex.Value];
-            var debugType = _debugTypes[globalVariable.Type.TypeIndex];
+            var debugType = GetDebugType(globalVariable.Type);
             var globalDebug = LLVM.DIBuilderCreateGlobalVariableExpression(_debugBuilder, _debugCompilationUnit, name.Value, (UIntPtr)name.Length, null, UIntPtr.Zero, file, globalVariable.Line, debugType, 0, null, null, 0);
             LLVM.GlobalSetMetadata(global, 0, globalDebug);
         }
@@ -2148,7 +1853,8 @@ public static unsafe class LLVMBackend
             case InstructionValueType.Null:
                 return _null;
             case InstructionValueType.TypeInfo:
-                return _typeInfos[value.ValueIndex];
+                var typeInfoVal = _typeInfos[value.ValueIndex];
+                return typeInfoVal.Handle != IntPtr.Zero ? typeInfoVal : _null;
             case InstructionValueType.Function:
                 return GetOrCreateFunctionDefinition(value.ValueIndex);
             case InstructionValueType.ConstantStruct:
@@ -2157,46 +1863,31 @@ public static unsafe class LLVMBackend
                 {
                     fieldValues[i] = GetConstantValue(value.Values[i]);
                 }
-                return LLVMValueRef.CreateConstNamedStruct(_types[value.Type.TypeIndex], fieldValues);
+                return LLVMValueRef.CreateConstNamedStruct(GetLLVMType(value.Type), fieldValues);
             case InstructionValueType.ConstantArray:
+                var elementType = GetLLVMType(value.Type);
                 var length = value.ArrayLength;
-                var values = new LLVMValueRef[(int)value.ArrayLength];
                 if (value.Values == null)
                 {
+                    return LLVM.ConstNull(LLVMTypeRef.CreateArray(elementType, length));
+                }
+                var values = new LLVMValueRef[(int)length];
+                var idx = 0;
+                for (; idx < value.Values.Length; idx++)
+                {
+                    values[idx] = GetConstantValue(value.Values[idx]);
+                }
+                if (idx < length)
+                {
                     var defaultValue = GetDefaultValue(value.Type);
-                    for (var i = 0; i < length; i++)
+                    for (; idx < length; idx++)
                     {
-                        values[i] = defaultValue;
+                        values[idx] = defaultValue;
                     }
                 }
-                else
-                {
-                    var i = 0;
-                    for (; i < value.Values.Length; i++)
-                    {
-                        values[i] = GetConstantValue(value.Values[i]);
-                    }
-
-                    if (i < length)
-                    {
-                        var defaultValue = GetDefaultValue(value.Type);
-                        for (; i < value.ArrayLength; i++)
-                        {
-                            values[i] = defaultValue;
-                        }
-                    }
-                }
-                return LLVMValueRef.CreateConstArray(_types[value.Type.TypeIndex], values);
+                return LLVMValueRef.CreateConstArray(elementType, values);
             case InstructionValueType.ConstantUnion:
-                Span<LLVMValueRef> unionValues = stackalloc LLVMValueRef[(int)value.Type.Size];
-                var zero = LLVMValueRef.CreateConstInt(LLVM.Int8Type(), 0, false);
-                for (var i = 0; i < unionValues.Length; i++)
-                {
-                    unionValues[i] = zero;
-                }
-                var unionBytes = LLVMValueRef.CreateConstArray(LLVM.Int8Type(), unionValues);
-                Span<LLVMValueRef> unionFieldValues = stackalloc []{unionBytes};
-                return LLVMValueRef.CreateConstNamedStruct(_types[value.Type.TypeIndex], unionFieldValues);
+                return LLVM.ConstNull(GetLLVMType(value.Type));
         }
 
         Debug.Assert(false, "Unable to get constant value");
@@ -2208,12 +1899,12 @@ public static unsafe class LLVMBackend
         switch (value.Type.TypeKind)
         {
             case TypeKind.Boolean:
-                return LLVMValueRef.CreateConstInt(LLVM.Int1Type(), value.ConstantValue.UnsignedInteger, false);
+                return LLVMValueRef.CreateConstInt(_int1Type, value.ConstantValue.UnsignedInteger, false);
             case TypeKind.Integer:
             case TypeKind.Enum:
-                return LLVMValueRef.CreateConstInt(_types[value.Type.TypeIndex], value.ConstantValue.UnsignedInteger, false);
+                return LLVMValueRef.CreateConstInt(GetLLVMType(value.Type), value.ConstantValue.UnsignedInteger, false);
             case TypeKind.Float:
-                return LLVMValueRef.CreateConstReal(_types[value.Type.TypeIndex], value.ConstantValue.Double);
+                return LLVMValueRef.CreateConstReal(GetLLVMType(value.Type), value.ConstantValue.Double);
             default:
                 return GetString(value.ConstantString.Value, value.UseRawString);
         }
@@ -2221,58 +1912,7 @@ public static unsafe class LLVMBackend
 
     private static LLVMValueRef GetDefaultValue(IType type)
     {
-        switch (type.TypeKind)
-        {
-            case TypeKind.Boolean:
-                return LLVMValueRef.CreateConstInt(LLVM.Int1Type(), 0, false);
-            case TypeKind.Integer:
-            case TypeKind.Enum:
-            case TypeKind.Type:
-                return LLVMValueRef.CreateConstInt(_types[type.TypeIndex], 0, false);
-            case TypeKind.Float:
-                return LLVMValueRef.CreateConstReal(_types[type.TypeIndex], 0);
-            case TypeKind.String:
-            case TypeKind.Array:
-            case TypeKind.Struct:
-            case TypeKind.Any:
-                var structAst = (StructAst)type;
-                Span<LLVMValueRef> fields = stackalloc LLVMValueRef[structAst.Fields.Count];
-                for (var i = 0; i < fields.Length; i++)
-                {
-                    fields[i] = GetDefaultValue(structAst.Fields[i].Type);
-                }
-                return LLVMValueRef.CreateConstNamedStruct(_types[structAst.TypeIndex], fields);
-            case TypeKind.Pointer:
-            case TypeKind.Interface:
-                return _null;
-            case TypeKind.CArray:
-                var arrayType = (ArrayType)type;
-                return GetDefaultArrayValue(arrayType.ElementType, _types[arrayType.ElementType.TypeIndex], (int)arrayType.Length);
-            case TypeKind.Union:
-            {
-                var defaultValue = LLVMValueRef.CreateConstInt(LLVM.Int8Type(), 0);
-                Span<LLVMValueRef> values = stackalloc LLVMValueRef[(int)type.Size];
-                for (var i = 0; i < values.Length; i++)
-                {
-                    values[i] = defaultValue;
-                }
-                var constArray = LLVMValueRef.CreateConstArray(LLVM.Int8Type(), values);
-                Span<LLVMValueRef> unionFieldValues = stackalloc []{constArray};
-                return LLVMValueRef.CreateConstNamedStruct(_types[type.TypeIndex], unionFieldValues);
-            }
-        }
-        return null;
-    }
-
-    private static LLVMValueRef GetDefaultArrayValue(IType type, LLVMTypeRef elementType, int length)
-    {
-        var defaultValue = GetDefaultValue(type);
-        Span<LLVMValueRef> values = stackalloc LLVMValueRef[length];
-        for (var i = 0; i < values.Length; i++)
-        {
-            values[i] = defaultValue;
-        }
-        return LLVMValueRef.CreateConstArray(elementType, values);
+        return LLVM.ConstNull(GetLLVMType(type));
     }
 
     private static LLVMValueRef GetString(string value, bool useRawString = false)
@@ -2291,7 +1931,7 @@ public static unsafe class LLVMBackend
             return stringGlobal;
         }
 
-        var length = LLVMValueRef.CreateConstInt(LLVM.Int64Type(), (ulong)value.Length);
+        var length = LLVMValueRef.CreateConstInt(_int64Type, (ulong)value.Length);
         Span<LLVMValueRef> fields = stackalloc []{length, stringGlobal};
         return LLVMValueRef.CreateConstNamedStruct(_stringType, fields);
     }
@@ -2301,7 +1941,7 @@ public static unsafe class LLVMBackend
         if (_stackRestore == null)
         {
             Span<LLVMTypeRef> argumentTypes = stackalloc []{_pointerType};
-            _stackRestoreType = LLVMTypeRef.CreateFunction(LLVM.VoidType(), argumentTypes, false);
+            _stackRestoreType = LLVMTypeRef.CreateFunction(_voidType, argumentTypes, false);
             _stackRestore = _module.AddFunction("llvm.stackrestore.p0", _stackRestoreType);
         }
 
@@ -2312,7 +1952,7 @@ public static unsafe class LLVMBackend
 
     private static LLVMTypeRef GetPointerElementType(IType type)
     {
-        return type.TypeKind == TypeKind.Void ? LLVM.Int8Type() : _types[type.TypeIndex];
+        return type.TypeKind == TypeKind.Void ? _int8Type : GetLLVMType(type);
     }
 
     private static string GetAddressSpace(int addressSpace)
@@ -2396,14 +2036,14 @@ public static unsafe class LLVMBackend
             });
 
             var passArray = new List<string>();
-            if (BuildSettings.Optimizations.GlobalValueNumbering == 1)
-                passArray.Add("gvn");
+            if (BuildSettings.Optimizations.PromoteMemoryToRegister == 1)
+                passArray.Add("mem2reg");
 
             if (BuildSettings.Optimizations.CombineRedundantInstruction == 1)
                 passArray.Add("instcombine");
 
-            if (BuildSettings.Optimizations.PromoteMemoryToRegister == 1)
-                passArray.Add("mem2reg");
+            if (BuildSettings.Optimizations.GlobalValueNumbering == 1)
+                passArray.Add("gvn");
 
             if (BuildSettings.Optimizations.SimplifyControlFlow == 1)
                 passArray.Add("simplifycfg");
@@ -2552,6 +2192,55 @@ public static unsafe class LLVMBackend
         LLVM.InitializeAArch64AsmPrinter();
     }
 
+    private static LLVMMetadataRef GetDebugType(IType type)
+    {
+        if (type == null || type.TypeKind == TypeKind.Void)
+        {
+            return default;
+        }
+
+        var existing = _debugTypes[type.TypeIndex];
+        if (existing.Handle != IntPtr.Zero)
+        {
+            return existing;
+        }
+
+        switch (type)
+        {
+            case StructAst structAst:
+                if (structAst.Fields.Count > 0)
+                {
+                    CreateTemporaryDebugStructType(structAst);
+                }
+                CreateDebugStructType(structAst);
+                break;
+            case EnumAst enumAst:
+                CreateDebugEnumType(enumAst);
+                break;
+            case PrimitiveAst primitive:
+                CreateDebugBasicType(primitive, primitive.Name);
+                break;
+            case PointerType pointerType:
+                CreatePointerDebugType(pointerType);
+                break;
+            case ArrayType arrayType:
+                CreateArrayDebugType(arrayType);
+                break;
+            case UnionAst union:
+                CreateTemporaryDebugUnionType(union);
+                DeclareUnionDebugType(union);
+                break;
+            case CompoundType compoundType:
+                DeclareCompoundDebugType(compoundType);
+                break;
+            case InterfaceAst interfaceAst:
+                DeclareInterfaceDebugType(interfaceAst);
+                break;
+        }
+
+        return _debugTypes[type.TypeIndex];
+    }
+
     private static void CreateTemporaryDebugStructType(StructAst structAst)
     {
         using var structName = new MarshaledString(structAst.Name);
@@ -2575,7 +2264,7 @@ public static unsafe class LLVMBackend
                 var structField = structAst.Fields[i];
                 using var fieldName = new MarshaledString(structField.Name);
 
-                fields[i] = LLVM.DIBuilderCreateMemberType(_debugBuilder, structDecl, fieldName.Value, (UIntPtr)fieldName.Length, file, structField.Line, structField.Type.Size * 8, 0, structField.Offset * 8, LLVMDIFlags.LLVMDIFlagZero, _debugTypes[structField.Type.TypeIndex]);
+                fields[i] = LLVM.DIBuilderCreateMemberType(_debugBuilder, structDecl, fieldName.Value, (UIntPtr)fieldName.Length, file, structField.Line, structField.Type.Size * 8, 0, structField.Offset * 8, LLVMDIFlags.LLVMDIFlagZero, GetDebugType(structField.Type));
             }
         }
 
@@ -2607,7 +2296,7 @@ public static unsafe class LLVMBackend
 
         fixed (LLVMMetadataRef* enumValuesPointer = enumValues)
         {
-            _debugTypes[enumAst.TypeIndex] = LLVM.DIBuilderCreateEnumerationType(_debugBuilder, null, enumName.Value, (UIntPtr)enumName.Length, file, enumAst.Line, enumAst.Size * 8, 0, (LLVMOpaqueMetadata**)enumValuesPointer, (uint)enumValues.Length, _debugTypes[enumAst.BaseType.TypeIndex]);
+            _debugTypes[enumAst.TypeIndex] = LLVM.DIBuilderCreateEnumerationType(_debugBuilder, null, enumName.Value, (UIntPtr)enumName.Length, file, enumAst.Line, enumAst.Size * 8, 0, (LLVMOpaqueMetadata**)enumValuesPointer, (uint)enumValues.Length, GetDebugType(enumAst.BaseType));
         }
     }
 
@@ -2638,13 +2327,13 @@ public static unsafe class LLVMBackend
     private static void CreatePointerDebugType(PointerType pointerType)
     {
         using var name = new MarshaledString(pointerType.Name);
-        var pointedType = _debugTypes[pointerType.PointedType.TypeIndex];
+        var pointedType = GetDebugType(pointerType.PointedType);
         _debugTypes[pointerType.TypeIndex] = LLVM.DIBuilderCreatePointerType(_debugBuilder, pointedType, 64, 0, 0, name.Value, (UIntPtr)name.Length);
     }
 
     private static void CreateArrayDebugType(ArrayType arrayType)
     {
-        var elementType = _debugTypes[arrayType.ElementType.TypeIndex];
+        var elementType = GetDebugType(arrayType.ElementType);
         _debugTypes[arrayType.TypeIndex] = LLVM.DIBuilderCreateArrayType(_debugBuilder, arrayType.Length, 0, elementType, null, 0);
     }
 
@@ -2670,7 +2359,7 @@ public static unsafe class LLVMBackend
             var size = subType.Size * 8;
             using var subTypeName = new MarshaledString(subType.Name);
 
-            types[i] = LLVM.DIBuilderCreateMemberType(_debugBuilder, file, subTypeName.Value, (UIntPtr)subTypeName.Length, file, 0, size, 0, offset, LLVMDIFlags.LLVMDIFlagZero, _debugTypes[subType.TypeIndex]);
+            types[i] = LLVM.DIBuilderCreateMemberType(_debugBuilder, file, subTypeName.Value, (UIntPtr)subTypeName.Length, file, 0, size, 0, offset, LLVMDIFlags.LLVMDIFlagZero, GetDebugType(subType));
             offset += size;
         }
 
@@ -2683,12 +2372,12 @@ public static unsafe class LLVMBackend
     private static void DeclareInterfaceDebugType(InterfaceAst interfaceAst)
     {
         Span<LLVMMetadataRef> debugArgumentTypes = stackalloc LLVMMetadataRef[interfaceAst.Arguments.Count + 1];
-        debugArgumentTypes[0] = _debugTypes[interfaceAst.ReturnType.TypeIndex];
+        debugArgumentTypes[0] = GetDebugType(interfaceAst.ReturnType);
 
         for (var i = 0; i < interfaceAst.Arguments.Count; i++)
         {
             var argument = interfaceAst.Arguments[i];
-            debugArgumentTypes[i + 1] = _debugTypes[argument.Type.TypeIndex];
+            debugArgumentTypes[i + 1] = GetDebugType(argument.Type);
         }
 
         var functionType = _debugBuilder.CreateSubroutineType(_debugFiles[interfaceAst.FileIndex], debugArgumentTypes, LLVMDIFlags.LLVMDIFlagZero);
@@ -2709,7 +2398,7 @@ public static unsafe class LLVMBackend
             var field = union.Fields[i];
             using var fieldName = new MarshaledString(field.Name);
 
-            debugFields[i] = LLVM.DIBuilderCreateMemberType(_debugBuilder, structDecl, fieldName.Value, (UIntPtr)fieldName.Length, file, field.Line, field.Type.Size * 8, 0, 0, LLVMDIFlags.LLVMDIFlagZero, _debugTypes[field.Type.TypeIndex]);
+            debugFields[i] = LLVM.DIBuilderCreateMemberType(_debugBuilder, structDecl, fieldName.Value, (UIntPtr)fieldName.Length, file, field.Line, field.Type.Size * 8, 0, 0, LLVMDIFlags.LLVMDIFlagZero, GetDebugType(field.Type));
         }
 
         fixed (LLVMMetadataRef* fieldsPointer = debugFields)
