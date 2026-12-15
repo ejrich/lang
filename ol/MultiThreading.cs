@@ -26,6 +26,9 @@ public static class ThreadPool
     public static readonly WorkQueue ParseQueue = new();
     public static readonly WorkQueue TypeCheckQueue = new();
     public static readonly WorkQueue IRQueue = new();
+    public static readonly WorkQueue CodeGenQueue = new();
+
+    public static int Parallelism { get; private set; } = 1;
 
     private static readonly Semaphore Semaphore = new(0, int.MaxValue);
     private static readonly Semaphore RunMutex = new(0, 1);
@@ -36,11 +39,16 @@ public static class ThreadPool
         if (!noThreads)
         {
             var threadCount = Math.Max(1, Environment.ProcessorCount - 2);
+            Parallelism = threadCount + 1;
             for (var i = 0; i < threadCount; i++)
             {
                 var workerThread = new Thread(ThreadWorker);
                 workerThread.Start();
             }
+        }
+        else
+        {
+            Parallelism = 1;
         }
 
         var runDirectiveThread = new Thread(RunDirectiveWorker);
@@ -94,7 +102,7 @@ public static class ThreadPool
         return false;
     }
 
-    private static readonly WorkQueue[] Queues = { ParseQueue, TypeCheckQueue, IRQueue };
+    private static readonly WorkQueue[] Queues = { ParseQueue, TypeCheckQueue, IRQueue, CodeGenQueue };
     private static void ThreadWorker()
     {
         while (true)

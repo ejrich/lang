@@ -23,7 +23,7 @@ public static class Linker
     public static WindowsSubsystem Subsystem = WindowsSubsystem.Console;
     #endif
 
-    public static void Link(string objectFile)
+    public static void Link(string[] objectFiles)
     {
         // 1. Verify bin directory exists
         string outputDirectory;
@@ -70,7 +70,8 @@ public static class Linker
             string.Join(' ', BuildSettings.Libraries.Select(lib => GetLibraryName(lib, "a"))) :
             string.Join(' ', BuildSettings.Libraries.Select(lib => GetLibraryName(lib, "so")));
 
-        var linkerArguments = $"{linker} -o \"{executableFile}\" \"{objectFile}\" \"{defaultObjects}\" {libraryDirectories} --start-group {libraries} {dependencies} --end-group --no-warn-execstack";
+        var objectFilesArg = string.Join(' ', objectFiles.Select(f => $"\"{f}\""));
+        var linkerArguments = $"{linker} -o \"{executableFile}\" {objectFilesArg} \"{defaultObjects}\" {libraryDirectories} --start-group {libraries} {dependencies} --end-group --no-warn-execstack";
 
         Console.WriteLine($"Linking: ld {linkerArguments}\n");
         #elif _WINDOWS
@@ -87,7 +88,8 @@ public static class Linker
             _ => "console"
         };
 
-        var linkerArguments = $"/entry:_start {debug}/out:\"{executableFile}.exe\" \"{objectFile}\" \"{defaultObjects}\" {resources} /libpath:\"{libDirectory.FullName}\" {libraryDirectories} {libraries} {dependencies} /subsystem:{subsystem}";
+        var objectFilesArg = string.Join(' ', objectFiles.Select(f => $"\"{f}\""));
+        var linkerArguments = $"/entry:_start {debug}/out:\"{executableFile}.exe\" {objectFilesArg} \"{defaultObjects}\" {resources} /libpath:\"{libDirectory.FullName}\" {libraryDirectories} {libraries} {dependencies} /subsystem:{subsystem}";
 
         Console.WriteLine($"Linking: lld-link.exe {linkerArguments}\n");
         #endif

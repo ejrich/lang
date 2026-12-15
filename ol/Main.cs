@@ -251,13 +251,13 @@ Looking for more options? Command-line options in this compiler are only used to
 
         // 4. Build program
         stopwatch.Restart();
-        var objectFile = LLVMBackend.Build();
+        var objectFiles = LLVMBackend.Build();
         stopwatch.Stop();
         var buildTime = stopwatch.Elapsed;
 
         // 5. Link binaries
         stopwatch.Restart();
-        Linker.Link(objectFile);
+        Linker.Link(objectFiles);
         stopwatch.Stop();
         var linkTime = stopwatch.Elapsed;
 
