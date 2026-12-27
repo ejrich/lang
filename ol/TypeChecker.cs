@@ -168,21 +168,48 @@ public static class TypeChecker
             }
         }
 
-        if (GlobalScope.Functions.TryGetValue("main", out var functions))
+        if (BuildSettings.OutputType == OutputType.Executable)
         {
-            if (functions.Count > 1)
+            if (GlobalScope.Functions.TryGetValue("main", out var functions))
             {
-                ErrorReporter.Report("Only one main function can be defined", functions[1]);
+                if (functions.Count > 1)
+                {
+                    ErrorReporter.Report("Only one main function can be defined", functions[1]);
+                }
+                else if (_anyFunctionCallsCompiler && (functions[0].Flags & FunctionFlags.CallsCompiler) == 0 && FunctionTransitivelyCallsCompiler(functions[0]))
+                {
+                    functions[0].Flags |= FunctionFlags.CallsCompiler;
+                    ErrorReporter.Report("The main function cannot call the compiler", functions[0]);
+                }
             }
-            else if (_anyFunctionCallsCompiler && (functions[0].Flags & FunctionFlags.CallsCompiler) == 0 && FunctionTransitivelyCallsCompiler(functions[0]))
+            else if (ErrorReporter.Errors.Count == 0)
             {
-                functions[0].Flags |= FunctionFlags.CallsCompiler;
-                ErrorReporter.Report("The main function cannot call the compiler", functions[0]);
+                ErrorReporter.Report("'main' function of the program is not defined");
             }
         }
-        else if (ErrorReporter.Errors.Count == 0)
+
+        foreach (var (_, funcList) in GlobalScope.Functions)
         {
-            ErrorReporter.Report("'main' function of the program is not defined");
+            FunctionAst exportedFunction = null;
+            foreach (var func in funcList)
+            {
+                if ((func.Flags & FunctionFlags.Export) == 0) continue;
+
+                if (exportedFunction != null)
+                {
+                    ErrorReporter.Report($"Multiple exported functions named '{func.Name}' cannot be defined", func);
+                }
+                else
+                {
+                    exportedFunction = func;
+                }
+
+                if ((func.Flags & FunctionFlags.CallsCompiler) != 0 || (_anyFunctionCallsCompiler && FunctionTransitivelyCallsCompiler(func)))
+                {
+                    func.Flags |= FunctionFlags.CallsCompiler;
+                    ErrorReporter.Report($"Exported function '{func.Name}' cannot call the compiler", func);
+                }
+            }
         }
 
         foreach (var (name, inputVariable) in BuildSettings.InputVariables)
@@ -1796,8 +1823,40 @@ public static class TypeChecker
             }
         }
 
+        if ((function.Flags & FunctionFlags.Export) != 0)
+        {
+            if (function.Generics.Count > 0)
+            {
+                ErrorReporter.Report("Generic functions cannot be exported, remove #export directive from function definition", function);
+            }
+            else if (function.Private)
+            {
+                ErrorReporter.Report("Private functions cannot be exported, remove #export directive from function definition", function);
+            }
+            else if ((function.Flags & FunctionFlags.Extern) != 0)
+            {
+                ErrorReporter.Report("Extern functions cannot be exported, remove #export directive from function definition", function);
+            }
+            else if ((function.Flags & FunctionFlags.Compiler) != 0)
+            {
+                ErrorReporter.Report("Compiler functions cannot be exported, remove #export directive from function definition", function);
+            }
+            else if ((function.Flags & FunctionFlags.Syscall) != 0)
+            {
+                ErrorReporter.Report("Syscall functions cannot be exported, remove #export directive from function definition", function);
+            }
+            else if ((function.Flags & FunctionFlags.Inline) != 0)
+            {
+                ErrorReporter.Report("Inlined functions cannot be exported, remove #export directive from function definition", function);
+            }
+            else if ((function.Flags & FunctionFlags.PassCallLocation) != 0)
+            {
+                ErrorReporter.Report("Functions with #call_location cannot be exported, remove #export directive from function definition", function);
+            }
+        }
+
         // 3. Verify main function return type and arguments
-        if (function.Name == "main")
+        if (function.Name == "main" && BuildSettings.OutputType == OutputType.Executable)
         {
             if (function.ReturnType?.TypeKind != TypeKind.Void)
             {
@@ -2215,7 +2274,7 @@ public static class TypeChecker
         VerifyScope(function.Body, function);
 
         // 3. Verify the main function doesn't call the compiler
-        if ((function.Flags & FunctionFlags.CallsCompiler) != 0 && function.Name == "main")
+        if ((function.Flags & FunctionFlags.CallsCompiler) != 0 && function.Name == "main" && BuildSettings.OutputType == OutputType.Executable)
         {
             ErrorReporter.Report("The main function cannot call the compiler", function);
         }

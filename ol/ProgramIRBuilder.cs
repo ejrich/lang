@@ -2687,6 +2687,10 @@ public static class ProgramIRBuilder
 
         if (call.Function == null)
         {
+            if (call.Interface == null)
+            {
+                return null;
+            }
             return EmitCallFunctionPointer(function, call, scope);
         }
 

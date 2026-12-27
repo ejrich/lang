@@ -349,7 +349,7 @@ compiler_directives() {
 }
 
 build() {
-    set_executable_name("Example");
+    set_output_name("Example");
 
     if os == OS.Linux {
         set_linker(LinkerType.Dynamic);

@@ -772,6 +772,9 @@ public static class Parser
                 case "inline":
                     function.Flags |= FunctionFlags.Inline;
                     break;
+                case "export":
+                    function.Flags |= FunctionFlags.Export;
+                    break;
                 default:
                     ErrorReporter.Report($"Unexpected compiler directive '{enumerator.Current.Value}'", enumerator.FileIndex, enumerator.Current);
                     break;

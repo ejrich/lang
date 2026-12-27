@@ -77,7 +77,7 @@ bool run_test(string test_dir, string test) {
 }
 
 #run {
-    set_executable_name("tests");
+    set_output_name("tests");
 
     if os != OS.Windows {
         set_linker(LinkerType.Dynamic);

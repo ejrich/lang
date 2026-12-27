@@ -266,7 +266,12 @@ public static unsafe class ProgramRunner
         BuildSettings.Linker = (LinkerType)linker;
     }
 
-    private static void SetExecutableName(String name)
+    private static void SetOutputType(byte type)
+    {
+        BuildSettings.OutputType = (OutputType)type;
+    }
+
+    private static void SetOutputName(String name)
     {
         BuildSettings.Name = Marshal.PtrToStringAnsi(name.Data, (int)name.Length);
     }
@@ -1746,10 +1751,15 @@ public static unsafe class ProgramRunner
                 SetLinker(args[0].Byte);
                 break;
             }
-            case "set_executable_name":
+            case "set_output_type":
+            {
+                SetOutputType(args[0].Byte);
+                break;
+            }
+            case "set_output_name":
             {
                 var name = *(String*)args[0].Pointer;
-                SetExecutableName(name);
+                SetOutputName(name);
                 break;
             }
             case "set_output_type_table":

@@ -10,6 +10,7 @@ namespace ol;
 public static class BuildSettings
 {
     public static string Name { get; set; }
+    public static OutputType OutputType { get; set; }
     public static LinkerType Linker { get; set; }
     public static OutputTypeTableConfiguration OutputTypeTable { get; set; }
     public static OutputArchitecture OutputArchitecture { get; set; }
@@ -75,6 +76,13 @@ public static class BuildSettings
     }
 
     private static string GetFileName(string name) => name.Replace(BuildSettings.Path, string.Empty);
+}
+
+public enum OutputType : byte
+{
+    Executable,
+    SharedLibrary,
+    StaticLibrary
 }
 
 public enum LinkerType : byte

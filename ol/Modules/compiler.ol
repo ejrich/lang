@@ -18,7 +18,15 @@ enum LinkerType : u8 {
 
 set_linker(LinkerType linker) #compiler
 
-set_executable_name(string name) #compiler
+enum OutputType : u8 {
+    Executable;
+    SharedLibrary;
+    StaticLibrary;
+}
+
+set_output_type(OutputType type) #compiler
+
+set_output_name(string name) #compiler
 
 enum OutputTypeTableConfiguration : u8 {
     Full;
@@ -122,6 +130,7 @@ enum FunctionFlags {
     Syscall  = 0x4;
     Varargs  = 0x8;
     Inline   = 0x4000;
+    Export   = 0x8000;
 }
 
 struct EnumAst : CompilerAst {
