@@ -52,7 +52,7 @@ struct MEMORY_BASIC_INFORMATION {
 
 // Timing
 Sleep(int dwMilliseconds) #extern "kernel32"
-YieldProcessor() #extern "kernel32"
+bool SwitchToThread() #extern "kernel32"
 bool QueryPerformanceCounter(u64* lpPerformanceCount) #extern "kernel32"
 bool QueryPerformanceFrequency(u64* lpFrequency) #extern "kernel32"
 

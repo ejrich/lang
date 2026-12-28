@@ -401,7 +401,7 @@ yield() {
         sched_yield();
     }
     #if os == OS.Windows {
-        YieldProcessor();
+        SwitchToThread();
     }
 }
 
