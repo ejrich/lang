@@ -7,33 +7,126 @@ using System.Runtime.InteropServices;
 
 namespace ol;
 
+public class GlobalVariableOverride
+{
+    public DeclarationAst Variable { get; init; }
+    public string Code { get; init; }
+    public int FileIndex { get; init; }
+    public uint Line { get; init; }
+    public uint Column { get; init; }
+}
+
+public class BuildTarget
+{
+    public uint Id { get; init; }
+    public string Name { get; set; }
+    public OutputType OutputType { get; set; }
+    public LinkerType Linker { get; set; }
+    public OutputTypeTableConfiguration OutputTypeTable { get; set; }
+    public OutputArchitecture OutputArchitecture { get; set; }
+    public bool Release { get; set; }
+    public ReleaseOptimizations Optimizations { get; set; } = new();
+    public bool EmitDebug { get; set; } = true;
+    public bool OutputAssembly { get; set; }
+    public string OutputDirectory { get; set; }
+    public string EntryPointName { get; set; }
+    public FunctionAst EntryPoint { get; set; }
+    public FunctionIR EntryPointIR { get; set; }
+    public List<string> ExportNames { get; } = new();
+    public List<FunctionAst> Exports { get; } = new();
+    public List<FileInfo> FilesToCopy { get; } = new();
+    // These are the libraries that are linked in with -l{name}
+    public HashSet<string> LibraryNames { get; } = new();
+    // These are the paths the linker should look for libraries in
+    public HashSet<string> LibraryDirectories { get; } = new();
+    // These are additional dependencies that need to be linked with the executable
+    public HashSet<Library> Libraries { get; } = new();
+    // These are Windows resource files that are bundled into the exe
+    public HashSet<string> ResourceFiles { get; } = new();
+    // Per-target global variable initial value overrides (keyed by DeclarationAst.PointerIndex)
+    public Dictionary<int, InstructionValue> GlobalVariableOverrides { get; } = new();
+    public List<GlobalVariableOverride> PendingGlobalOverrides { get; } = new();
+    #if _WINDOWS
+    public Linker.WindowsSubsystem WindowsSubsystem { get; set; }
+    #endif
+
+    public InstructionValue GetGlobalInitialValue(int index)
+    {
+        return GlobalVariableOverrides.TryGetValue(index, out var value) ? value : Program.GlobalVariables[index].InitialValue;
+    }
+}
+
+[StructLayout(LayoutKind.Explicit, Size=24)]
+public struct CompileOptions
+{
+    [FieldOffset(0)] public byte Release;
+    [FieldOffset(1)] public byte NoDebug;
+    [FieldOffset(2)] public byte OutputAssembly;
+    [FieldOffset(3)] public byte NoThreads;
+    [FieldOffset(8)] public ArrayStruct Variables;
+}
+
 public static class BuildSettings
 {
-    public static string Name { get; set; }
-    public static OutputType OutputType { get; set; }
-    public static LinkerType Linker { get; set; }
-    public static OutputTypeTableConfiguration OutputTypeTable { get; set; }
-    public static OutputArchitecture OutputArchitecture { get; set; }
-    public static bool Release { get; set; }
-    public static ReleaseOptimizations Optimizations { get; set; } = new();
-    public static bool EmitDebug { get; set; } = true;
-    public static bool OutputAssembly { get; set; }
+    public static BuildTarget DefaultTarget { get; } = new() { Id = 0 };
+    public static List<BuildTarget> Targets { get; } = new() { DefaultTarget };
+
+    public static string Name { get => DefaultTarget.Name; set => DefaultTarget.Name = value; }
+    public static OutputType OutputType { get => DefaultTarget.OutputType; set => DefaultTarget.OutputType = value; }
+    public static LinkerType Linker { get => DefaultTarget.Linker; set => DefaultTarget.Linker = value; }
+    public static OutputTypeTableConfiguration OutputTypeTable { get => DefaultTarget.OutputTypeTable; set => DefaultTarget.OutputTypeTable = value; }
+    public static OutputArchitecture OutputArchitecture { get => DefaultTarget.OutputArchitecture; set => DefaultTarget.OutputArchitecture = value; }
+    public static bool Release { get => DefaultTarget.Release; set => DefaultTarget.Release = value; }
+    public static ReleaseOptimizations Optimizations { get => DefaultTarget.Optimizations; set => DefaultTarget.Optimizations = value; }
+    public static bool EmitDebug { get => DefaultTarget.EmitDebug; set => DefaultTarget.EmitDebug = value; }
+    public static bool OutputAssembly { get => DefaultTarget.OutputAssembly; set => DefaultTarget.OutputAssembly = value; }
+    public static bool NoThreads { get; set; }
     public static string Path { get; set; }
     public static string ObjectDirectory { get; set; }
-    public static string OutputDirectory { get; set; }
+    public static string OutputDirectory { get => DefaultTarget.OutputDirectory; set => DefaultTarget.OutputDirectory = value; }
     public static string GeneratedCodeFile { get; set; }
     public static List<string> Files { get; } = new();
     public static List<IntPtr> FileNames { get; } = new();
-    public static List<FileInfo> FilesToCopy { get; } = new();
-    // These are the libraries that are linked in with -l{name}
-    public static HashSet<string> LibraryNames { get; } = new();
-    // These are the paths the linker should look for libraries in
-    public static HashSet<string> LibraryDirectories { get; } = new();
-    // These are additional dependencies that need to be linked with the executable
-    public static HashSet<Library> Libraries { get; } = new();
-    // These are Windows resource files that are bundled into the exe
-    public static HashSet<string> ResourceFiles { get; } = new();
+    public static List<FileInfo> FilesToCopy => DefaultTarget.FilesToCopy;
+    public static HashSet<string> LibraryNames => DefaultTarget.LibraryNames;
+    public static HashSet<string> LibraryDirectories => DefaultTarget.LibraryDirectories;
+    public static HashSet<Library> Libraries => DefaultTarget.Libraries;
+    public static HashSet<string> ResourceFiles => DefaultTarget.ResourceFiles;
     public static Dictionary<string, InputVariable> InputVariables { get; } = new();
+
+    public static BuildTarget CreateTarget(string name, OutputType outputType)
+    {
+        lock (Targets)
+        {
+            var target = new BuildTarget
+            {
+                Id = (uint)Targets.Count,
+                Name = name,
+                OutputType = outputType,
+                Linker = DefaultTarget.Linker,
+                OutputTypeTable = DefaultTarget.OutputTypeTable,
+                OutputArchitecture = DefaultTarget.OutputArchitecture,
+                Release = DefaultTarget.Release,
+                Optimizations = DefaultTarget.Optimizations,
+                EmitDebug = DefaultTarget.EmitDebug,
+                OutputAssembly = DefaultTarget.OutputAssembly,
+                OutputDirectory = DefaultTarget.OutputDirectory,
+                #if _WINDOWS
+                WindowsSubsystem = DefaultTarget.WindowsSubsystem,
+                #endif
+            };
+            Targets.Add(target);
+            return target;
+        }
+    }
+
+    public static BuildTarget GetTarget(uint id)
+    {
+        lock (Targets)
+        {
+            return id < Targets.Count ? Targets[(int)id] : null;
+        }
+    }
 
     private static readonly ConcurrentDictionary<string, int> FileIndices = new();
 
@@ -82,7 +175,8 @@ public enum OutputType : byte
 {
     Executable,
     SharedLibrary,
-    StaticLibrary
+    StaticLibrary,
+    None
 }
 
 public enum LinkerType : byte
@@ -176,7 +270,7 @@ Options:
   -S                Output the resulting .ll and .s files
   -V                Begin to parse values for global variables, e.g.: foo=1 bar=true
                     Can only be used after the entrypoint file is declared
-  --noThreads       Runs the compiler in single-threaded mode, can be used to avoid compiler race conditions
+  -noThreads       Runs the compiler in single-threaded mode, can be used to avoid compiler race conditions
 
 Looking for more options? Command-line options in this compiler are only used to modify how the compiler executes and not the program definition. To modify the program definition, include the functions in the compiler module by using '#import compiler' and call the functions in a #run directive. These functions cannot be used in the main function of the program and will result in a compilation error if done so.");
                     return;
@@ -195,6 +289,7 @@ Looking for more options? Command-line options in this compiler are only used to
                     break;
                 case "-noThreads":
                     noThreads = true;
+                    BuildSettings.NoThreads = true;
                     break;
                 default:
                     if (arg[0] == '-')
@@ -257,17 +352,24 @@ Looking for more options? Command-line options in this compiler are only used to
         ThreadPool.CompleteWork(ThreadPool.IRQueue);
         var frontEndTime = stopwatch.Elapsed;
 
-        // 4. Build program
-        stopwatch.Restart();
-        var objectFiles = LLVMBackend.Build();
-        stopwatch.Stop();
-        var buildTime = stopwatch.Elapsed;
+        // 4. Build and link targets
+        var buildTime = TimeSpan.Zero;
+        var linkTime = TimeSpan.Zero;
 
-        // 5. Link binaries
-        stopwatch.Restart();
-        Linker.Link(objectFiles);
-        stopwatch.Stop();
-        var linkTime = stopwatch.Elapsed;
+        foreach (var target in BuildSettings.Targets)
+        {
+            if (target.OutputType == OutputType.None) continue;
+
+            stopwatch.Restart();
+            var objectFiles = LLVMBackend.Build(target);
+            stopwatch.Stop();
+            buildTime += stopwatch.Elapsed;
+
+            stopwatch.Restart();
+            Linker.Link(target, objectFiles);
+            stopwatch.Stop();
+            linkTime += stopwatch.Elapsed;
+        }
 
         // 6. Wait for intercepting loop to complete
         Messages.CompleteAndWait();

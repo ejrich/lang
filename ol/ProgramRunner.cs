@@ -261,48 +261,124 @@ public static unsafe class ProgramRunner
         }
     }
 
-    private static void SetLinker(byte linker)
+    private static BuildTarget ResolveTarget(uint targetId, int fileIndex, uint line, uint column)
     {
-        BuildSettings.Linker = (LinkerType)linker;
-    }
-
-    private static void SetOutputType(byte type)
-    {
-        BuildSettings.OutputType = (OutputType)type;
-    }
-
-    private static void SetOutputName(String name)
-    {
-        BuildSettings.Name = Marshal.PtrToStringAnsi(name.Data, (int)name.Length);
-    }
-
-    private static void SetOutputTypeTable(byte config)
-    {
-        BuildSettings.OutputTypeTable = (OutputTypeTableConfiguration)config;
-    }
-
-    private static void SetOutputDirectory(String directory, int fileIndex, uint line, uint column)
-    {
-        var directoryPath = Marshal.PtrToStringAnsi(directory.Data, (int)directory.Length);
-        BuildSettings.OutputDirectory = Path.IsPathRooted(directoryPath) ? directoryPath : Path.Combine(BuildSettings.Path, directoryPath);
-
-        if (!Directory.Exists(BuildSettings.OutputDirectory))
+        var target = BuildSettings.GetTarget(targetId);
+        if (target == null)
         {
-            Directory.CreateDirectory(BuildSettings.OutputDirectory);
+            ErrorReporter.Report($"Invalid build target '{targetId}'", fileIndex, line, column);
+        }
+        return target;
+    }
+
+    private static uint CreateTarget(String name, byte outputType)
+    {
+        var nameString = Marshal.PtrToStringAnsi(name.Data, (int)name.Length);
+        var target = BuildSettings.CreateTarget(nameString, (OutputType)outputType);
+        return target.Id;
+    }
+
+    private static void SetLinker(BuildTarget target, byte linker)
+    {
+        target.Linker = (LinkerType)linker;
+    }
+
+    private static void SetOutputType(BuildTarget target, byte type)
+    {
+        target.OutputType = (OutputType)type;
+    }
+
+    private static void SetOutputName(BuildTarget target, String name)
+    {
+        target.Name = Marshal.PtrToStringAnsi(name.Data, (int)name.Length);
+    }
+
+    private static void SetEntryPoint(BuildTarget target, String name)
+    {
+        target.EntryPointName = Marshal.PtrToStringAnsi(name.Data, (int)name.Length);
+        target.EntryPoint = null;
+    }
+
+    private static void SetEntryPoint(BuildTarget target, IntPtr functionPointer, int fileIndex, uint line, uint column)
+    {
+        if (functionPointer == IntPtr.Zero)
+        {
+            ErrorReporter.Report("Attempted to set entry point to a null function", fileIndex, line, column);
+            return;
+        }
+
+        var function = *(Messages.Function*)functionPointer;
+        var handle = GCHandle.FromIntPtr(function.Source);
+        if (handle.Target is FunctionAst functionAst)
+        {
+            target.EntryPoint = functionAst;
+            target.EntryPointName = functionAst.Name;
+        }
+        else
+        {
+            ErrorReporter.Report("Entry point must be a regular function", fileIndex, line, column);
         }
     }
 
-    private static void AddLibraryDirectory(String directory, int fileIndex, uint line, uint column)
+    private static void AddExport(BuildTarget target, String name)
+    {
+        var nameString = Marshal.PtrToStringAnsi(name.Data, (int)name.Length);
+        if (!target.ExportNames.Contains(nameString))
+        {
+            target.ExportNames.Add(nameString);
+        }
+    }
+
+    private static void AddExport(BuildTarget target, IntPtr functionPointer, int fileIndex, uint line, uint column)
+    {
+        if (functionPointer == IntPtr.Zero)
+        {
+            ErrorReporter.Report("Attempted to export a null function", fileIndex, line, column);
+            return;
+        }
+
+        var function = *(Messages.Function*)functionPointer;
+        var handle = GCHandle.FromIntPtr(function.Source);
+        if (handle.Target is FunctionAst functionAst)
+        {
+            if (!target.Exports.Contains(functionAst))
+            {
+                target.Exports.Add(functionAst);
+            }
+        }
+        else
+        {
+            ErrorReporter.Report("Exported symbol must be a regular function", fileIndex, line, column);
+        }
+    }
+
+    private static void SetOutputTypeTable(BuildTarget target, byte config)
+    {
+        target.OutputTypeTable = (OutputTypeTableConfiguration)config;
+    }
+
+    private static void SetOutputDirectory(BuildTarget target, String directory, int fileIndex, uint line, uint column)
+    {
+        var directoryPath = Marshal.PtrToStringAnsi(directory.Data, (int)directory.Length);
+        target.OutputDirectory = Path.IsPathRooted(directoryPath) ? directoryPath : Path.Combine(BuildSettings.Path, directoryPath);
+
+        if (!Directory.Exists(target.OutputDirectory))
+        {
+            Directory.CreateDirectory(target.OutputDirectory);
+        }
+    }
+
+    private static void AddLibraryDirectory(BuildTarget target, String directory, int fileIndex, uint line, uint column)
     {
         var directoryPath = Marshal.PtrToStringAnsi(directory.Data, (int)directory.Length);
         if (Path.IsPathRooted(directoryPath))
         {
-            BuildSettings.LibraryDirectories.Add(directoryPath);
+            target.LibraryDirectories.Add(directoryPath);
         }
         else
         {
             directoryPath = Path.Combine(BuildSettings.Path, directoryPath);
-            BuildSettings.LibraryDirectories.Add(directoryPath);
+            target.LibraryDirectories.Add(directoryPath);
         }
 
         if (!Directory.Exists(directoryPath))
@@ -311,7 +387,7 @@ public static unsafe class ProgramRunner
         }
     }
 
-    private static void CopyToOutputDirectory(String file, int fileIndex, uint line, uint column)
+    private static void CopyToOutputDirectory(BuildTarget target, String file, int fileIndex, uint line, uint column)
     {
         var filePath = Marshal.PtrToStringAnsi(file.Data, (int)file.Length);
         FileInfo fileInfo;
@@ -331,23 +407,23 @@ public static unsafe class ProgramRunner
         }
         else
         {
-            BuildSettings.FilesToCopy.Add(fileInfo);
+            target.FilesToCopy.Add(fileInfo);
         }
     }
 
-    private static void SetOutputArchitecture(byte arch)
+    private static void SetOutputArchitecture(BuildTarget target, byte arch)
     {
-        BuildSettings.OutputArchitecture = (OutputArchitecture)arch;
+        target.OutputArchitecture = (OutputArchitecture)arch;
     }
 
     #if _WINDOWS
-    private static void AddWindowsResourceFile(String file, int fileIndex, uint line, uint column)
+    private static void AddWindowsResourceFile(BuildTarget target, String file, int fileIndex, uint line, uint column)
     {
         var fileString = Marshal.PtrToStringAnsi(file.Data, (int)file.Length);
         var filePath = Path.Combine(BuildSettings.Path, fileString);
         var resourceFile = Path.ChangeExtension(filePath, ".res");
 
-        BuildSettings.ResourceFiles.Add(resourceFile);
+        target.ResourceFiles.Add(resourceFile);
 
         // Check if the resource file needs to be regenerated
         if (File.Exists(resourceFile) && File.GetLastWriteTime(resourceFile) > File.GetLastWriteTime(filePath))
@@ -476,7 +552,79 @@ public static unsafe class ProgramRunner
         TypeChecker.AddCode(codeString, fileIndex, line, column);
     }
 
-    private static void SetGlobalVariableValue(IntPtr variablePointer, String code, int fileIndex, uint line, uint column)
+    private static IntPtr GetGlobalVariable(String name)
+    {
+        var variableName = Marshal.PtrToStringAnsi(name.Data, (int)name.Length);
+        if (TypeChecker.GlobalScope.Identifiers.TryGetValue(variableName, out var ast) && ast is DeclarationAst variable)
+        {
+            return Messages.GetOrCreatePointer(variable);
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private static int CompileFile(String entrypoint, IntPtr optionsPointer, int fileIndex, uint line, uint column)
+    {
+        var entryString = Marshal.PtrToStringAnsi(entrypoint.Data, (int)entrypoint.Length);
+        var entryPath = Path.IsPathRooted(entryString) ? entryString : Path.Combine(BuildSettings.Path, entryString);
+
+        var processPath = Environment.ProcessPath;
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = processPath,
+            UseShellExecute = false
+        };
+
+        if (Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            startInfo.ArgumentList.Add(System.Reflection.Assembly.GetEntryAssembly().Location);
+        }
+
+        if (optionsPointer == IntPtr.Zero)
+        {
+            if (BuildSettings.Release) startInfo.ArgumentList.Add("--release");
+            if (!BuildSettings.EmitDebug) startInfo.ArgumentList.Add("--noDebug");
+            if (BuildSettings.OutputAssembly) startInfo.ArgumentList.Add("-S");
+            if (BuildSettings.NoThreads) startInfo.ArgumentList.Add("-noThreads");
+            startInfo.ArgumentList.Add(entryPath);
+        }
+        else
+        {
+            var options = *(CompileOptions*)optionsPointer;
+            if (options.Release != 0) startInfo.ArgumentList.Add("--release");
+            if (options.NoDebug != 0) startInfo.ArgumentList.Add("--noDebug");
+            if (options.OutputAssembly != 0) startInfo.ArgumentList.Add("-S");
+            if (options.NoThreads != 0) startInfo.ArgumentList.Add("-noThreads");
+
+            startInfo.ArgumentList.Add(entryPath);
+
+            if (options.Variables.Length > 0 && options.Variables.Data != IntPtr.Zero)
+            {
+                startInfo.ArgumentList.Add("-V");
+                var vars = (String*)options.Variables.Data;
+                for (long i = 0; i < options.Variables.Length; i++)
+                {
+                    startInfo.ArgumentList.Add(Marshal.PtrToStringAnsi(vars[i].Data, (int)vars[i].Length));
+                }
+            }
+        }
+
+        using var process = Process.Start(startInfo);
+        if (process == null)
+        {
+            ErrorReporter.Report($"Failed to start compiler process for '{entryString}'", fileIndex, line, column);
+            return -1;
+        }
+
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+        {
+            ErrorReporter.Report($"Failed to compile '{entryString}' (exit code {process.ExitCode})", fileIndex, line, column);
+        }
+        return process.ExitCode;
+    }
+
+    private static void SetGlobalVariableValue(IntPtr variablePointer, String code, BuildTarget target, int fileIndex, uint line, uint column)
     {
         if (variablePointer == IntPtr.Zero)
         {
@@ -492,7 +640,14 @@ public static unsafe class ProgramRunner
 
         if (variable != null)
         {
-            TypeChecker.SetGlobalVariableValue(variable, codeString, fileIndex, line, column);
+            if (target.Id == 0)
+            {
+                TypeChecker.SetGlobalVariableValue(variable, codeString, fileIndex, line, column);
+            }
+            else
+            {
+                TypeChecker.SetTargetGlobalVariableValue(target, variable, codeString, fileIndex, line, column);
+            }
         }
     }
 
@@ -1746,71 +1901,134 @@ public static unsafe class ProgramRunner
         var returnValue = new Register();
         switch (callingFunction.Source.Name)
         {
+            case "create_target":
+            {
+                var name = *(String*)args[0].Pointer;
+                returnValue.UInteger = CreateTarget(name, args[1].Byte);
+                break;
+            }
             case "set_linker":
             {
-                SetLinker(args[0].Byte);
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) SetLinker(target, args[0].Byte);
                 break;
             }
             case "set_output_type":
             {
-                SetOutputType(args[0].Byte);
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) SetOutputType(target, args[0].Byte);
                 break;
             }
             case "set_output_name":
             {
-                var name = *(String*)args[0].Pointer;
-                SetOutputName(name);
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) SetOutputName(target, *(String*)args[0].Pointer);
+                break;
+            }
+            case "set_entry_point":
+            {
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null)
+                {
+                    if (callingFunction.Source.Arguments[0].Type.TypeKind == TypeKind.String)
+                    {
+                        SetEntryPoint(target, *(String*)args[0].Pointer);
+                    }
+                    else
+                    {
+                        SetEntryPoint(target, args[0].Pointer, fileIndex, line, column);
+                    }
+                }
+                break;
+            }
+            case "add_export":
+            {
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null)
+                {
+                    if (callingFunction.Source.Arguments[0].Type.TypeKind == TypeKind.String)
+                    {
+                        AddExport(target, *(String*)args[0].Pointer);
+                    }
+                    else
+                    {
+                        AddExport(target, args[0].Pointer, fileIndex, line, column);
+                    }
+                }
                 break;
             }
             case "set_output_type_table":
             {
-                SetOutputTypeTable(args[0].Byte);
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) SetOutputTypeTable(target, args[0].Byte);
                 break;
             }
             case "set_output_directory":
             {
-                var directory = *(String*)args[0].Pointer;
-                SetOutputDirectory(directory, fileIndex, line, column);
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) SetOutputDirectory(target, *(String*)args[0].Pointer, fileIndex, line, column);
                 break;
             }
             case "add_library_directory":
             {
-                var directory = *(String*)args[0].Pointer;
-                AddLibraryDirectory(directory, fileIndex, line, column);
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) AddLibraryDirectory(target, *(String*)args[0].Pointer, fileIndex, line, column);
                 break;
             }
             case "copy_to_output_directory":
             {
-                var file = *(String*)args[0].Pointer;
-                CopyToOutputDirectory(file, fileIndex, line, column);
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) CopyToOutputDirectory(target, *(String*)args[0].Pointer, fileIndex, line, column);
                 break;
             }
             case "set_output_architecture":
             {
-                SetOutputArchitecture(args[0].Byte);
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) SetOutputArchitecture(target, args[0].Byte);
+                break;
+            }
+            case "set_emit_debug":
+            {
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) target.EmitDebug = args[0].Bool;
+                break;
+            }
+            case "set_output_assembly":
+            {
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) target.OutputAssembly = args[0].Bool;
                 break;
             }
             #if _WINDOWS
             case "set_windows_subsystem":
             {
-                Linker.Subsystem = (Linker.WindowsSubsystem)args[0].Integer;
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) target.WindowsSubsystem = (Linker.WindowsSubsystem)args[0].Integer;
                 break;
             }
             case "add_windows_resource_file":
             {
-                var file = *(String*)args[0].Pointer;
-                AddWindowsResourceFile(file, fileIndex, line, column);
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) AddWindowsResourceFile(target, *(String*)args[0].Pointer, fileIndex, line, column);
                 break;
             }
             #endif
             case "get_current_optimizations":
             {
-                *(ReleaseOptimizations*)args[0].Pointer = BuildSettings.Optimizations;
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) *(ReleaseOptimizations*)args[0].Pointer = target.Optimizations;
                 break;
             }
             case "set_optimizations":
             {
-                BuildSettings.Optimizations = *(ReleaseOptimizations*)args[0].Pointer;
+                var target = ResolveTarget(args[1].UInteger, fileIndex, line, column);
+                if (target != null) target.Optimizations = *(ReleaseOptimizations*)args[0].Pointer;
+                break;
+            }
+            case "compile_file":
+            {
+                var entrypoint = *(String*)args[0].Pointer;
+                returnValue.Integer = CompileFile(entrypoint, args[1].Pointer, fileIndex, line, column);
                 break;
             }
             case "add_source_file":
@@ -1886,6 +2104,12 @@ public static unsafe class ProgramRunner
                 returnValue.Pointer = GetFunction(name);
                 break;
             }
+            case "get_global_variable":
+            {
+                var name = *(String*)args[0].Pointer;
+                returnValue.Pointer = GetGlobalVariable(name);
+                break;
+            }
             case "insert_code":
             {
                 var code = *(String*)args[1].Pointer;
@@ -1900,8 +2124,12 @@ public static unsafe class ProgramRunner
             }
             case "set_global_variable_value":
             {
-                var code = *(String*)args[1].Pointer;
-                SetGlobalVariableValue(args[0].Pointer, code, fileIndex, line, column);
+                var target = ResolveTarget(args[2].UInteger, fileIndex, line, column);
+                if (target != null)
+                {
+                    var code = *(String*)args[1].Pointer;
+                    SetGlobalVariableValue(args[0].Pointer, code, target, fileIndex, line, column);
+                }
                 break;
             }
             default:

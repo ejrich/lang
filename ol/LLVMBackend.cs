@@ -11,10 +11,13 @@ namespace ol;
 
 public sealed unsafe class LLVMBackend
 {
-    private static bool _targetInitialized;
-    private static LLVMTargetRef _target;
-    private static string _targetTriple;
+    private static readonly object _targetLock = new();
+    private static readonly Dictionary<OutputArchitecture, (LLVMTargetRef Target, string Triple)> _targets = new();
+    private static bool _asmSyntaxConfigured;
 
+    private readonly BuildTarget _buildTarget;
+    private readonly LLVMTargetRef _llvmTarget;
+    private readonly string _llvmTargetTriple;
     private readonly int _cguIndex;
     private readonly bool _multiCgu;
     private readonly List<FunctionIR> _ownedFunctions;
@@ -93,8 +96,11 @@ public sealed unsafe class LLVMBackend
     private LLVMValueRef _memset;
     private LLVMValueRef _typeTable;
 
-    private LLVMBackend(int cguIndex, bool multiCgu, List<FunctionIR> ownedFunctions, bool[] hasTypeInfo, string baseFileName)
+    private LLVMBackend(BuildTarget buildTarget, LLVMTargetRef llvmTarget, string llvmTargetTriple, int cguIndex, bool multiCgu, List<FunctionIR> ownedFunctions, bool[] hasTypeInfo, string baseFileName)
     {
+        _buildTarget = buildTarget;
+        _llvmTarget = llvmTarget;
+        _llvmTargetTriple = llvmTargetTriple;
         _cguIndex = cguIndex;
         _multiCgu = multiCgu;
         _ownedFunctions = ownedFunctions;
@@ -102,24 +108,24 @@ public sealed unsafe class LLVMBackend
         _baseFileName = baseFileName;
     }
 
-    public static string[] Build()
+    public static string[] Build(BuildTarget target)
     {
-        InitializeTarget();
+        var (llvmTarget, llvmTargetTriple) = InitializeTarget(target);
 
-        CollectReachable(out var reachableFunctions, out var hasTypeInfo);
+        CollectReachable(target, out var reachableFunctions, out var hasTypeInfo);
 
-        var cguCount = BuildSettings.OutputAssembly || BuildSettings.OutputType == OutputType.StaticLibrary || ThreadPool.Parallelism <= 1 || reachableFunctions.Count < 32
+        var cguCount = target.OutputAssembly || target.OutputType == OutputType.StaticLibrary || ThreadPool.Parallelism <= 1 || reachableFunctions.Count < 32
             ? 1
             : Math.Min(ThreadPool.Parallelism, Math.Max(1, reachableFunctions.Count / 24));
 
-        var partitions = PartitionFunctions(reachableFunctions, cguCount);
+        var partitions = PartitionFunctions(target, reachableFunctions, cguCount);
         var multiCgu = cguCount > 1;
-        var baseFileName = Path.Combine(BuildSettings.ObjectDirectory, BuildSettings.Name);
+        var baseFileName = Path.Combine(BuildSettings.ObjectDirectory, target.Name);
         var objectFiles = new string[cguCount];
 
         if (!multiCgu)
         {
-            var unit = new LLVMBackend(0, false, partitions[0], hasTypeInfo, baseFileName);
+            var unit = new LLVMBackend(target, llvmTarget, llvmTargetTriple, 0, false, partitions[0], hasTypeInfo, baseFileName);
             objectFiles[0] = unit.BuildUnit();
         }
         else
@@ -127,7 +133,7 @@ public sealed unsafe class LLVMBackend
             for (var i = 0; i < cguCount; i++)
             {
                 var cguIndex = i;
-                var unit = new LLVMBackend(cguIndex, true, partitions[cguIndex], hasTypeInfo, $"{baseFileName}_{cguIndex}");
+                var unit = new LLVMBackend(target, llvmTarget, llvmTargetTriple, cguIndex, true, partitions[cguIndex], hasTypeInfo, $"{baseFileName}_{cguIndex}");
                 ThreadPool.QueueWork(ThreadPool.CodeGenQueue, _ =>
                 {
                     objectFiles[cguIndex] = unit.BuildUnit();
@@ -137,21 +143,30 @@ public sealed unsafe class LLVMBackend
             ThreadPool.CompleteWork(ThreadPool.CodeGenQueue);
         }
 
-        Messages.Submit(MessageType.CodeGenerated);
+        Messages.Submit(MessageType.CodeGenerated, target.Name);
 
         return objectFiles;
     }
 
-    private static void CollectReachable(out List<FunctionIR> reachableFunctions, out bool[] hasTypeInfo)
+    private static bool IsTargetExported(BuildTarget target, IFunction function)
+    {
+        if (target.Exports.Count > 0)
+        {
+            return function is FunctionAst funcAst && target.Exports.Contains(funcAst);
+        }
+        return (function.Flags & FunctionFlags.Export) != 0;
+    }
+
+    private static void CollectReachable(BuildTarget target, out List<FunctionIR> reachableFunctions, out bool[] hasTypeInfo)
     {
         reachableFunctions = new List<FunctionIR>();
         var typeInfoFlags = new bool[TypeTable.Count];
 
-        if (BuildSettings.OutputTypeTable == OutputTypeTableConfiguration.Full)
+        if (target.OutputTypeTable == OutputTypeTableConfiguration.Full)
         {
             Array.Fill(typeInfoFlags, true);
         }
-        else if (BuildSettings.OutputTypeTable == OutputTypeTableConfiguration.Used)
+        else if (target.OutputTypeTable == OutputTypeTableConfiguration.Used)
         {
             for (var i = 0; i < TypeTable.Types.Count; i++)
             {
@@ -181,7 +196,7 @@ public sealed unsafe class LLVMBackend
             {
                 EnqueueFunction(val.ValueIndex);
             }
-            else if (val.ValueType == InstructionValueType.TypeInfo && BuildSettings.OutputTypeTable != OutputTypeTableConfiguration.None)
+            else if (val.ValueType == InstructionValueType.TypeInfo && target.OutputTypeTable != OutputTypeTableConfiguration.None)
             {
                 typeInfoFlags[val.ValueIndex] = true;
             }
@@ -195,9 +210,17 @@ public sealed unsafe class LLVMBackend
         }
 
         // Seed from entrypoint (or exported functions for libraries) and global variable initializers
-        if (BuildSettings.OutputType == OutputType.Executable)
+        if (target.OutputType == OutputType.Executable)
         {
-            EnqueueFunction(Program.EntryPoint.Source.FunctionIndex);
+            EnqueueFunction(Program.RuntimeInit.Source.FunctionIndex);
+            EnqueueFunction(target.EntryPointIR.Source.FunctionIndex);
+        }
+        else if (target.Exports.Count > 0)
+        {
+            for (var i = 0; i < target.Exports.Count; i++)
+            {
+                EnqueueFunction(target.Exports[i].FunctionIndex);
+            }
         }
         else
         {
@@ -212,7 +235,7 @@ public sealed unsafe class LLVMBackend
         }
         for (var i = 0; i < Program.GlobalVariables.Count; i++)
         {
-            ScanValue(Program.GlobalVariables[i].InitialValue);
+            ScanValue(target.GetGlobalInitialValue(i));
         }
 
         while (queue.Count > 0)
@@ -228,12 +251,12 @@ public sealed unsafe class LLVMBackend
                     {
                         if (functionAst.ExternLib != null)
                         {
-                            BuildSettings.LibraryNames.Add(functionAst.ExternLib);
+                            target.LibraryNames.Add(functionAst.ExternLib);
                         }
                     }
                     else
                     {
-                        BuildSettings.Libraries.Add(functionAst.Library);
+                        target.Libraries.Add(functionAst.Library);
                     }
                 }
                 continue;
@@ -257,7 +280,7 @@ public sealed unsafe class LLVMBackend
         hasTypeInfo = typeInfoFlags;
     }
 
-    private static List<FunctionIR>[] PartitionFunctions(List<FunctionIR> reachableFunctions, int cguCount)
+    private static List<FunctionIR>[] PartitionFunctions(BuildTarget target, List<FunctionIR> reachableFunctions, int cguCount)
     {
         var partitions = new List<FunctionIR>[cguCount];
         for (var i = 0; i < cguCount; i++)
@@ -271,21 +294,21 @@ public sealed unsafe class LLVMBackend
             return partitions;
         }
 
-        // Pin entrypoint (__start) to Unit 0 and give Unit 0 a slight initial weight for globals + type table
+        // Pin entrypoint to Unit 0 and give Unit 0 a slight initial weight for globals + type table
         var weights = new long[cguCount];
         weights[0] = Program.GlobalVariables.Count * 2 + 256;
-        var includeEntryPoint = BuildSettings.OutputType == OutputType.Executable && Program.EntryPoint != null;
+        var includeEntryPoint = target.OutputType == OutputType.Executable && target.EntryPointIR != null;
         if (includeEntryPoint)
         {
-            partitions[0].Add(Program.EntryPoint);
-            weights[0] += Program.EntryPoint.Instructions.Count;
+            partitions[0].Add(target.EntryPointIR);
+            weights[0] += target.EntryPointIR.Instructions.Count;
         }
 
         // Sort remaining functions descending by instruction count (LPT greedy bin-packing)
         var others = new List<FunctionIR>(includeEntryPoint ? reachableFunctions.Count - 1 : reachableFunctions.Count);
         for (var i = 0; i < reachableFunctions.Count; i++)
         {
-            if (!includeEntryPoint || reachableFunctions[i] != Program.EntryPoint)
+            if (!includeEntryPoint || reachableFunctions[i] != target.EntryPointIR)
             {
                 others.Add(reachableFunctions[i]);
             }
@@ -388,7 +411,13 @@ public sealed unsafe class LLVMBackend
             WriteFunction(_functions[func.Source.FunctionIndex], func);
         }
 
-        // 5. Write type table in Unit 0
+        // Emit __start trampoline in Unit 0 for Executable targets
+        if (_cguIndex == 0 && _buildTarget.OutputType == OutputType.Executable)
+        {
+            EmitStartFunction();
+        }
+
+        // 6. Write type table in Unit 0
         if (_cguIndex == 0)
         {
             for (var i = 0; i < _typeInfos.Length; i++)
@@ -402,21 +431,35 @@ public sealed unsafe class LLVMBackend
             LLVM.SetInitializer(_typeTable, typeArray);
         }
 
-        // 6. Compile to object file
+        // 7. Compile to object file
         return Compile(_baseFileName);
+    }
+
+    private void EmitStartFunction()
+    {
+        var startParamTypes = new[] { _int32Type, _pointerType };
+        var startFuncType = LLVMTypeRef.CreateFunction(_voidType, startParamTypes, false);
+        var startFunc = _module.AddFunction("__start", startFuncType);
+        LLVM.AddAttributeAtIndex(startFunc, LLVMAttributeIndex.LLVMAttributeFunctionIndex, _framePointerAttribute);
+        var entryBlock = startFunc.AppendBasicBlock("entry");
+        _builder.PositionAtEnd(entryBlock);
+
+        var initIndex = Program.RuntimeInit.Source.FunctionIndex;
+        var initFunc = GetOrCreateFunctionDefinition(initIndex);
+        var entryIndex = _buildTarget.EntryPointIR.Source.FunctionIndex;
+        var entryFunc = GetOrCreateFunctionDefinition(entryIndex);
+        _builder.BuildCall2(_functionTypes[initIndex], initFunc, new[] { startFunc.GetParam(0), startFunc.GetParam(1), entryFunc });
+
+        _builder.BuildRetVoid();
     }
 
     private string GetFunctionSymbolName(FunctionIR function)
     {
-        if (function == Program.EntryPoint)
-        {
-            return "__start";
-        }
-        if (function.Instructions == null || (function.Source.Flags & FunctionFlags.Export) != 0)
+        if (function.Instructions == null || IsTargetExported(_buildTarget, function.Source))
         {
             return function.Source.Name;
         }
-        if (!_multiCgu && BuildSettings.OutputType == OutputType.Executable)
+        if (!_multiCgu && _buildTarget.OutputType == OutputType.Executable)
         {
             return function.Source.Name;
         }
@@ -426,7 +469,7 @@ public sealed unsafe class LLVMBackend
     private void InitLLVM()
     {
         _context = LLVMContextRef.Create();
-        _module = _context.CreateModuleWithName(_multiCgu ? $"{BuildSettings.Name}_{_cguIndex}" : BuildSettings.Name);
+        _module = _context.CreateModuleWithName(_multiCgu ? $"{_buildTarget.Name}_{_cguIndex}" : _buildTarget.Name);
         _builder = LLVMBuilderRef.Create(_context);
 
         using var elementType = new MarshaledString("elementtype");
@@ -450,7 +493,7 @@ public sealed unsafe class LLVMBackend
         _interfaceTypeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Interface, 0);
         _functionTypeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Function, 0);
 
-        if (BuildSettings.EmitDebug)
+        if (_buildTarget.EmitDebug)
         {
             _emitDebug = true;
             _debugBuilder = _module.CreateDIBuilder();
@@ -464,7 +507,7 @@ public sealed unsafe class LLVMBackend
             AddModuleFlag("uwtable", 1);
             #endif
             AddModuleFlag("Debug Info Version", LLVM.DebugMetadataVersion());
-            AddModuleFlag(BuildSettings.OutputType == OutputType.Executable ? "PIE Level" : "PIC Level", 2);
+            AddModuleFlag(_buildTarget.OutputType == OutputType.Executable ? "PIE Level" : "PIC Level", 2);
 
             _debugTypes = new LLVMMetadataRef[TypeTable.Count];
             _debugFunctions = new LLVMMetadataRef[Program.Functions.Count];
@@ -684,7 +727,7 @@ public sealed unsafe class LLVMBackend
         {
             LLVM.SetGlobalConstant(typeInfo, 1);
             LLVM.SetUnnamedAddr(typeInfo, 1);
-            if (BuildSettings.OutputType != OutputType.Executable)
+            if (_buildTarget.OutputType != OutputType.Executable)
             {
                 LLVM.SetVisibility(typeInfo, LLVMVisibility.LLVMHiddenVisibility);
             }
@@ -1139,12 +1182,12 @@ public sealed unsafe class LLVMBackend
 
         LLVM.AddAttributeAtIndex(functionPointer, LLVMAttributeIndex.LLVMAttributeFunctionIndex, _framePointerAttribute);
 
-        if (function.Instructions != null && BuildSettings.OutputType != OutputType.Executable)
+        if (function.Instructions != null && _buildTarget.OutputType != OutputType.Executable)
         {
-            if ((function.Source.Flags & FunctionFlags.Export) != 0)
+            if (IsTargetExported(_buildTarget, function.Source))
             {
                 #if _WINDOWS
-                if (isOwned && BuildSettings.OutputType == OutputType.SharedLibrary)
+                if (isOwned && _buildTarget.OutputType == OutputType.SharedLibrary)
                 {
                     LLVM.SetDLLStorageClass(functionPointer, LLVMDLLStorageClass.LLVMDLLExportStorageClass);
                 }
@@ -2061,7 +2104,7 @@ public sealed unsafe class LLVMBackend
         {
             var ext = _module.AddGlobal(_int8Type, $"____type_info_{typeIndex}");
             LLVM.SetGlobalConstant(ext, 1);
-            if (BuildSettings.OutputType != OutputType.Executable)
+            if (_buildTarget.OutputType != OutputType.Executable)
             {
                 LLVM.SetVisibility(ext, LLVMVisibility.LLVMHiddenVisibility);
             }
@@ -2089,12 +2132,14 @@ public sealed unsafe class LLVMBackend
             {
                 LLVM.SetGlobalConstant(global, 1);
             }
-            if (BuildSettings.OutputType != OutputType.Executable)
+            if (_buildTarget.OutputType != OutputType.Executable)
             {
                 LLVM.SetVisibility(global, LLVMVisibility.LLVMHiddenVisibility);
             }
             return _globals[index] = global;
         }
+
+        var globalInitialValue = _buildTarget.GetGlobalInitialValue(index);
 
         if (globalVariable.Array)
         {
@@ -2102,13 +2147,13 @@ public sealed unsafe class LLVMBackend
             var arrayType = LLVM.ArrayType(elementType, globalVariable.ArrayLength);
             global = _module.AddGlobal(arrayType, symbolName);
 
-            if (globalVariable.InitialValue == null)
+            if (globalInitialValue == null)
             {
                 LLVM.SetInitializer(global, LLVM.ConstNull(arrayType));
             }
             else
             {
-                var initialValue = GetConstantValue(globalVariable.InitialValue);
+                var initialValue = GetConstantValue(globalInitialValue);
                 LLVM.SetInitializer(global, initialValue);
             }
         }
@@ -2116,8 +2161,8 @@ public sealed unsafe class LLVMBackend
         {
             global = _module.AddGlobal(GetLLVMType(globalVariable.Type), symbolName);
 
-            var initialValue = globalVariable.InitialValue != null
-                ? GetConstantValue(globalVariable.InitialValue)
+            var initialValue = globalInitialValue != null
+                ? GetConstantValue(globalInitialValue)
                 : GetDefaultValue(globalVariable.Type);
             LLVM.SetInitializer(global, initialValue);
         }
@@ -2135,7 +2180,7 @@ public sealed unsafe class LLVMBackend
         {
             LLVM.SetLinkage(global, LLVMLinkage.LLVMPrivateLinkage);
         }
-        else if (BuildSettings.OutputType != OutputType.Executable)
+        else if (_buildTarget.OutputType != OutputType.Executable)
         {
             LLVM.SetVisibility(global, LLVMVisibility.LLVMHiddenVisibility);
         }
@@ -2332,18 +2377,18 @@ public sealed unsafe class LLVMBackend
         var targetMachine = CreateTargetMachine();
 
         // Optimize the module when in release mode
-        if (BuildSettings.Release)
+        if (_buildTarget.Release)
         {
             var passBuilderOptions = LLVM.CreatePassBuilderOptions();
 
-            LLVM.PassBuilderOptionsSetLoopInterleaving(passBuilderOptions, BuildSettings.Optimizations.LoopInterleaving);
-            LLVM.PassBuilderOptionsSetLoopVectorization(passBuilderOptions, BuildSettings.Optimizations.LoopVectorization);
-            LLVM.PassBuilderOptionsSetLoopUnrolling(passBuilderOptions, BuildSettings.Optimizations.LoopUnrolling);
-            LLVM.PassBuilderOptionsSetForgetAllSCEVInLoopUnroll(passBuilderOptions, BuildSettings.Optimizations.ForgetScalarEvolutionInLoopUnrolling);
-            LLVM.PassBuilderOptionsSetSLPVectorization(passBuilderOptions, BuildSettings.Optimizations.InstructionVectorization);
-            LLVM.PassBuilderOptionsSetCallGraphProfile(passBuilderOptions, BuildSettings.Optimizations.ProfileCallGraph);
-            LLVM.PassBuilderOptionsSetMergeFunctions(passBuilderOptions, BuildSettings.Optimizations.MergeFunctions);
-            LLVM.PassBuilderOptionsSetInlinerThreshold(passBuilderOptions, BuildSettings.Optimizations.InlineThreshold switch
+            LLVM.PassBuilderOptionsSetLoopInterleaving(passBuilderOptions, _buildTarget.Optimizations.LoopInterleaving);
+            LLVM.PassBuilderOptionsSetLoopVectorization(passBuilderOptions, _buildTarget.Optimizations.LoopVectorization);
+            LLVM.PassBuilderOptionsSetLoopUnrolling(passBuilderOptions, _buildTarget.Optimizations.LoopUnrolling);
+            LLVM.PassBuilderOptionsSetForgetAllSCEVInLoopUnroll(passBuilderOptions, _buildTarget.Optimizations.ForgetScalarEvolutionInLoopUnrolling);
+            LLVM.PassBuilderOptionsSetSLPVectorization(passBuilderOptions, _buildTarget.Optimizations.InstructionVectorization);
+            LLVM.PassBuilderOptionsSetCallGraphProfile(passBuilderOptions, _buildTarget.Optimizations.ProfileCallGraph);
+            LLVM.PassBuilderOptionsSetMergeFunctions(passBuilderOptions, _buildTarget.Optimizations.MergeFunctions);
+            LLVM.PassBuilderOptionsSetInlinerThreshold(passBuilderOptions, _buildTarget.Optimizations.InlineThreshold switch
             {
                 InlineThreshold.Small => 50,
                 InlineThreshold.Minimum => 5,
@@ -2351,16 +2396,16 @@ public sealed unsafe class LLVMBackend
             });
 
             var passArray = new List<string>();
-            if (BuildSettings.Optimizations.PromoteMemoryToRegister == 1)
+            if (_buildTarget.Optimizations.PromoteMemoryToRegister == 1)
                 passArray.Add("mem2reg");
 
-            if (BuildSettings.Optimizations.CombineRedundantInstruction == 1)
+            if (_buildTarget.Optimizations.CombineRedundantInstruction == 1)
                 passArray.Add("instcombine");
 
-            if (BuildSettings.Optimizations.GlobalValueNumbering == 1)
+            if (_buildTarget.Optimizations.GlobalValueNumbering == 1)
                 passArray.Add("gvn");
 
-            if (BuildSettings.Optimizations.SimplifyControlFlow == 1)
+            if (_buildTarget.Optimizations.SimplifyControlFlow == 1)
                 passArray.Add("simplifycfg");
 
             var passString = string.Join(',', passArray);
@@ -2390,7 +2435,7 @@ public sealed unsafe class LLVMBackend
         }
         #endif
 
-        if (BuildSettings.OutputAssembly)
+        if (_buildTarget.OutputAssembly)
         {
             var llvmIrFile = $"{baseFileName}.ll";
             _module.PrintToFile(llvmIrFile);
@@ -2427,21 +2472,18 @@ public sealed unsafe class LLVMBackend
         return objectFile;
     }
 
-    private static void InitializeTarget()
+    private static (LLVMTargetRef Target, string Triple) InitializeTarget(BuildTarget target)
     {
-        if (_targetInitialized) return;
-        _targetInitialized = true;
-
         // Use current architecture of machine if not specified
-        if (BuildSettings.OutputArchitecture == OutputArchitecture.None)
+        if (target.OutputArchitecture == OutputArchitecture.None)
         {
             switch (RuntimeInformation.ProcessArchitecture)
             {
                 case Architecture.X64:
-                    BuildSettings.OutputArchitecture = OutputArchitecture.X64;
+                    target.OutputArchitecture = OutputArchitecture.X64;
                     break;
                 case Architecture.Arm64:
-                    BuildSettings.OutputArchitecture = OutputArchitecture.Arm64;
+                    target.OutputArchitecture = OutputArchitecture.Arm64;
                     break;
                 default:
                     Console.WriteLine($"Unsupported output architecture {RuntimeInformation.ProcessArchitecture}");
@@ -2450,56 +2492,69 @@ public sealed unsafe class LLVMBackend
             }
         }
 
-        string targetName = null, arch = null;
-        switch (BuildSettings.OutputArchitecture)
+        lock (_targetLock)
         {
-            case OutputArchitecture.X64:
-                InitializeX86LLVM();
-                targetName = "x86-64";
-                arch = "x86_64";
-                break;
-            case OutputArchitecture.Arm64:
-                InitializeArm64LLVM();
-                targetName = "aarch64";
-                arch = "aarch64";
-                break;
-            default:
-                Console.WriteLine("Unsupported output architecture");
-                Environment.Exit(ErrorCodes.BuildError);
-                break;
-        }
-
-        _target = LLVMTargetRef.Targets.FirstOrDefault(t => t.Name == targetName);
-        if (_target == null)
-        {
-            Console.WriteLine($"Build target {targetName} not found");
-            Environment.Exit(ErrorCodes.BuildError);
-        }
-
-        #if _LINUX
-        _targetTriple = $"{arch}-pc-linux-gnu";
-        #elif _WINDOWS
-        _targetTriple = $"{arch}-pc-windows-msvc";
-        #endif
-
-        if (BuildSettings.OutputAssembly)
-        {
-            using var test = new MarshaledString("test");
-            using var intelString = new MarshaledString("--x86-asm-syntax=intel");
-            var args = new []{test.Value, intelString.Value};
-
-            fixed (sbyte** pointer = &args[0])
+            if (target.OutputAssembly && !_asmSyntaxConfigured)
             {
-                LLVM.ParseCommandLineOptions(2, pointer, null);
+                _asmSyntaxConfigured = true;
+                using var test = new MarshaledString("test");
+                using var intelString = new MarshaledString("--x86-asm-syntax=intel");
+                var args = new[] { test.Value, intelString.Value };
+
+                fixed (sbyte** pointer = &args[0])
+                {
+                    LLVM.ParseCommandLineOptions(2, pointer, null);
+                }
             }
+
+            if (_targets.TryGetValue(target.OutputArchitecture, out var cached))
+            {
+                return cached;
+            }
+
+            string targetName = null, arch = null;
+            switch (target.OutputArchitecture)
+            {
+                case OutputArchitecture.X64:
+                    InitializeX86LLVM();
+                    targetName = "x86-64";
+                    arch = "x86_64";
+                    break;
+                case OutputArchitecture.Arm64:
+                    InitializeArm64LLVM();
+                    targetName = "aarch64";
+                    arch = "aarch64";
+                    break;
+                default:
+                    Console.WriteLine("Unsupported output architecture");
+                    Environment.Exit(ErrorCodes.BuildError);
+                    break;
+            }
+
+            var llvmTarget = LLVMTargetRef.Targets.FirstOrDefault(t => t.Name == targetName);
+            if (llvmTarget == null)
+            {
+                Console.WriteLine($"Build target {targetName} not found");
+                Environment.Exit(ErrorCodes.BuildError);
+            }
+
+            #if _LINUX
+            var targetTriple = $"{arch}-pc-linux-gnu";
+            #elif _WINDOWS
+            var targetTriple = $"{arch}-pc-windows-msvc";
+            #endif
+
+            var entry = (llvmTarget, targetTriple);
+            _targets[target.OutputArchitecture] = entry;
+            return entry;
         }
     }
 
     private LLVMTargetMachineRef CreateTargetMachine()
     {
-        _module.Target = _targetTriple;
-        var relocMode = BuildSettings.OutputType == OutputType.Executable ? LLVMRelocMode.LLVMRelocDefault : LLVMRelocMode.LLVMRelocPIC;
-        return _target.CreateTargetMachine(_targetTriple, "generic", string.Empty, BuildSettings.Release ? LLVMCodeGenOptLevel.LLVMCodeGenLevelAggressive : LLVMCodeGenOptLevel.LLVMCodeGenLevelNone, relocMode, LLVMCodeModel.LLVMCodeModelDefault);
+        _module.Target = _llvmTargetTriple;
+        var relocMode = _buildTarget.OutputType == OutputType.Executable ? LLVMRelocMode.LLVMRelocDefault : LLVMRelocMode.LLVMRelocPIC;
+        return _llvmTarget.CreateTargetMachine(_llvmTargetTriple, "generic", string.Empty, _buildTarget.Release ? LLVMCodeGenOptLevel.LLVMCodeGenLevelAggressive : LLVMCodeGenOptLevel.LLVMCodeGenLevelNone, relocMode, LLVMCodeModel.LLVMCodeModelDefault);
     }
 
     private static void InitializeX86LLVM()

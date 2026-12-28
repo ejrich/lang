@@ -219,6 +219,11 @@ public static unsafe class Messages
         return MaterializeFunction(MessageType.TypeCheckSuccessful, function);
     }
 
+    public static IntPtr GetOrCreatePointer(DeclarationAst variable)
+    {
+        return MaterializeGlobalVariable(MessageType.TypeCheckSuccessful, variable);
+    }
+
     private static CompilerMessage Materialize(in QueuedMessage queued)
     {
         if (queued.Name != null)

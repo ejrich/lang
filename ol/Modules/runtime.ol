@@ -208,7 +208,9 @@ struct Any {
 
 
 // Runtime functions
-void __start(int argc, u8** argv) {
+interface __EntryPoint()
+
+__runtime_init(int argc, u8** argv, __EntryPoint entry) {
     #if os == OS.Windows {
         command_line := GetCommandLineA();
         arg_string := convert_c_string(command_line);
@@ -294,7 +296,7 @@ void __start(int argc, u8** argv) {
 
     __command_line_arguments = args;
 
-    main();
+    entry();
 
     exit_program(__exit_code);
 }

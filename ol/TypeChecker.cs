@@ -168,46 +168,123 @@ public static class TypeChecker
             }
         }
 
-        if (BuildSettings.OutputType == OutputType.Executable)
+        foreach (var target in BuildSettings.Targets)
         {
-            if (GlobalScope.Functions.TryGetValue("main", out var functions))
+            if (target.OutputType == OutputType.None) continue;
+
+            if (target.OutputType == OutputType.Executable)
             {
-                if (functions.Count > 1)
+                var entryPoint = target.EntryPoint;
+                if (entryPoint == null)
                 {
-                    ErrorReporter.Report("Only one main function can be defined", functions[1]);
+                    var entryName = target.EntryPointName ?? "main";
+                    if (GlobalScope.Functions.TryGetValue(entryName, out var functions))
+                    {
+                        if (functions.Count > 1)
+                        {
+                            ErrorReporter.Report($"Only one '{entryName}' entry point function can be defined for target '{target.Name}'", functions[1]);
+                        }
+                        else
+                        {
+                            entryPoint = functions[0];
+                        }
+                    }
+                    else if (ErrorReporter.Errors.Count == 0)
+                    {
+                        ErrorReporter.Report($"Entry point function '{entryName}' for target '{target.Name}' is not defined");
+                    }
                 }
-                else if (_anyFunctionCallsCompiler && (functions[0].Flags & FunctionFlags.CallsCompiler) == 0 && FunctionTransitivelyCallsCompiler(functions[0]))
+
+                if (entryPoint != null)
                 {
-                    functions[0].Flags |= FunctionFlags.CallsCompiler;
-                    ErrorReporter.Report("The main function cannot call the compiler", functions[0]);
+                    if (entryPoint.ReturnType?.TypeKind != TypeKind.Void)
+                    {
+                        ErrorReporter.Report($"Entry point function '{entryPoint.Name}' should return type 'void'", entryPoint);
+                    }
+
+                    if (entryPoint.Arguments.Count != 0)
+                    {
+                        ErrorReporter.Report($"Entry point function '{entryPoint.Name}' should have 0 arguments", entryPoint);
+                    }
+
+                    if (entryPoint.Generics.Count > 0)
+                    {
+                        ErrorReporter.Report($"Entry point function '{entryPoint.Name}' cannot have generics", entryPoint);
+                    }
+
+                    if ((entryPoint.Flags & FunctionFlags.Extern) != 0)
+                    {
+                        ErrorReporter.Report($"Entry point function '{entryPoint.Name}' cannot be extern", entryPoint);
+                    }
+
+                    if ((entryPoint.Flags & FunctionFlags.CallsCompiler) != 0 || (_anyFunctionCallsCompiler && FunctionTransitivelyCallsCompiler(entryPoint)))
+                    {
+                        entryPoint.Flags |= FunctionFlags.CallsCompiler;
+                        ErrorReporter.Report($"Entry point function '{entryPoint.Name}' cannot call the compiler", entryPoint);
+                    }
+
+                    target.EntryPoint = entryPoint;
+                    target.EntryPointIR = Program.Functions[entryPoint.FunctionIndex];
                 }
             }
-            else if (ErrorReporter.Errors.Count == 0)
+            else if (target.ExportNames.Count > 0 || target.Exports.Count > 0)
             {
-                ErrorReporter.Report("'main' function of the program is not defined");
+                foreach (var exportName in target.ExportNames)
+                {
+                    if (GlobalScope.Functions.TryGetValue(exportName, out var functions))
+                    {
+                        if (functions.Count > 1)
+                        {
+                            ErrorReporter.Report($"Ambiguous exported function '{exportName}' for target '{target.Name}'", functions[1]);
+                        }
+                        else if (!target.Exports.Contains(functions[0]))
+                        {
+                            target.Exports.Add(functions[0]);
+                        }
+                    }
+                    else
+                    {
+                        ErrorReporter.Report($"Exported function '{exportName}' for target '{target.Name}' is not defined");
+                    }
+                }
+
+                foreach (var exportFunction in target.Exports)
+                {
+                    if ((exportFunction.Flags & FunctionFlags.CallsCompiler) != 0 || (_anyFunctionCallsCompiler && FunctionTransitivelyCallsCompiler(exportFunction)))
+                    {
+                        exportFunction.Flags |= FunctionFlags.CallsCompiler;
+                        ErrorReporter.Report($"Exported function '{exportFunction.Name}' cannot call the compiler", exportFunction);
+                    }
+                }
             }
+
+            foreach (var pending in target.PendingGlobalOverrides)
+            {
+                ApplyTargetGlobalVariableOverride(target, pending.Variable, pending.Code, pending.FileIndex, pending.Line, pending.Column);
+            }
+            target.PendingGlobalOverrides.Clear();
         }
 
-        foreach (var (_, funcList) in GlobalScope.Functions)
+        foreach (var (_, functions) in GlobalScope.Functions)
         {
             FunctionAst exportedFunction = null;
-            foreach (var func in funcList)
+            foreach (var function in functions)
             {
-                if ((func.Flags & FunctionFlags.Export) == 0) continue;
+                if ((function.Flags & FunctionFlags.Export) == 0) continue;
 
                 if (exportedFunction != null)
                 {
-                    ErrorReporter.Report($"Multiple exported functions named '{func.Name}' cannot be defined", func);
+                    ErrorReporter.Report($"Multiple exported functions named '{function.Name}' cannot be defined", function);
                 }
                 else
                 {
-                    exportedFunction = func;
+                    exportedFunction = function;
                 }
 
-                if ((func.Flags & FunctionFlags.CallsCompiler) != 0 || (_anyFunctionCallsCompiler && FunctionTransitivelyCallsCompiler(func)))
+                if ((function.Flags & FunctionFlags.CallsCompiler) != 0 || (_anyFunctionCallsCompiler && FunctionTransitivelyCallsCompiler(function)))
                 {
-                    func.Flags |= FunctionFlags.CallsCompiler;
-                    ErrorReporter.Report($"Exported function '{func.Name}' cannot call the compiler", func);
+                    function.Flags |= FunctionFlags.CallsCompiler;
+                    ErrorReporter.Report($"Exported function '{function.Name}' cannot call the compiler", function);
                 }
             }
         }
@@ -1855,31 +1932,7 @@ public static class TypeChecker
             }
         }
 
-        // 3. Verify main function return type and arguments
-        if (function.Name == "main" && BuildSettings.OutputType == OutputType.Executable)
-        {
-            if (function.ReturnType?.TypeKind != TypeKind.Void)
-            {
-                ErrorReporter.Report("The main function should return type 'void'", function);
-            }
-
-            if (function.Arguments.Count != 0)
-            {
-                ErrorReporter.Report("The main function should have 0 arguments", function);
-            }
-
-            if (function.Generics.Count > 0)
-            {
-                ErrorReporter.Report("The main function cannot have generics", function);
-            }
-
-            if ((function.Flags & FunctionFlags.Extern) != 0)
-            {
-                ErrorReporter.Report("The main function cannot be extern", function);
-            }
-        }
-
-        // 4. Create the type info and verify the function if possible
+        // 3. Create the type info and verify the function if possible
         if (function.Generics.Count == 0)
         {
             TypeTable.Add(function);
@@ -2273,13 +2326,7 @@ public static class TypeChecker
         function.Body.Parent = scope;
         VerifyScope(function.Body, function);
 
-        // 3. Verify the main function doesn't call the compiler
-        if ((function.Flags & FunctionFlags.CallsCompiler) != 0 && function.Name == "main" && BuildSettings.OutputType == OutputType.Executable)
-        {
-            ErrorReporter.Report("The main function cannot call the compiler", function);
-        }
-
-        // 4. Verify the function returns on all paths
+        // 3. Verify the function returns on all paths
         if (!function.Body.Returns)
         {
             if (function.ReturnType?.TypeKind != TypeKind.Void)
@@ -2612,6 +2659,69 @@ public static class TypeChecker
     {
         var startingLine = AddCodeString(code, function, null, fileIndex, line, column);
         return Parser.ParseInsertedCode(code, scope, _generatedCodeFileIndex, startingLine, index);
+    }
+
+    public static void SetTargetGlobalVariableValue(BuildTarget target, DeclarationAst variable, string code, int fileIndex, uint line, uint column)
+    {
+        if (variable.Constant)
+        {
+            ErrorReporter.Report($"Cannot override constant global variable '{variable.Name}' per target", fileIndex, line, column);
+            return;
+        }
+
+        if (variable.Type == null)
+        {
+            target.PendingGlobalOverrides.Add(new GlobalVariableOverride
+            {
+                Variable = variable,
+                Code = code,
+                FileIndex = fileIndex,
+                Line = line,
+                Column = column
+            });
+            return;
+        }
+
+        ApplyTargetGlobalVariableOverride(target, variable, code, fileIndex, line, column);
+    }
+
+    private static void ApplyTargetGlobalVariableOverride(BuildTarget target, DeclarationAst variable, string code, int fileIndex, uint line, uint column)
+    {
+        if (variable.Constant)
+        {
+            ErrorReporter.Report($"Cannot override constant global variable '{variable.Name}' per target", fileIndex, line, column);
+            return;
+        }
+
+        if (variable.Type == null)
+        {
+            ErrorReporter.Report($"Global variable '{variable.Name}' has no resolved type", fileIndex, line, column);
+            return;
+        }
+
+        var tempVariable = new DeclarationAst
+        {
+            Name = variable.Name,
+            FileIndex = variable.FileIndex,
+            Line = variable.Line,
+            Column = variable.Column,
+            Type = variable.Type,
+            TypeDefinition = variable.TypeDefinition,
+            Global = true,
+            Private = variable.Private,
+            PointerIndex = variable.PointerIndex
+        };
+
+        var startingLine = AddCodeString(code, null, $"set_global_variable_value ({target.Name})", fileIndex, line, column);
+        Parser.ParseAssignmentValue(tempVariable, code, _generatedCodeFileIndex, startingLine);
+
+        var scope = GetFileScope(variable);
+        VerifyGlobalVariableInitialValue(tempVariable, scope);
+
+        if (ErrorReporter.Errors.Count == 0)
+        {
+            target.GlobalVariableOverrides[variable.PointerIndex] = ProgramIRBuilder.CreateGlobalVariableInitialValue(tempVariable, scope);
+        }
     }
 
     public static void SetGlobalVariableValue(DeclarationAst variable, string code, int fileIndex, uint line, uint column)

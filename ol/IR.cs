@@ -7,7 +7,7 @@ namespace ol;
 
 public static class Program
 {
-    public static FunctionIR EntryPoint { get; set; }
+    public static FunctionIR RuntimeInit { get; set; }
     public static List<FunctionIR> Functions { get; } = new();
     public static List<InstructionValue> Constants { get; } = new();
     public static List<GlobalVariable> GlobalVariables { get; } = new();

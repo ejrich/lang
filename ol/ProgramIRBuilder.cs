@@ -46,9 +46,9 @@ public static class ProgramIRBuilder
         functionIR.HasLoop = false;
         functionIR.BasicBlocks = new();
 
-        if (function.Name == "__start")
+        if (function.Name == "__runtime_init")
         {
-            Program.EntryPoint = functionIR;
+            Program.RuntimeInit = functionIR;
         }
 
         AddBasicBlock(functionIR);
@@ -345,6 +345,32 @@ public static class ProgramIRBuilder
             Program.GlobalVariables.Add(globalVariable);
             ProgramRunner.AddGlobalVariable(globalVariable);
         }
+    }
+
+    public static InstructionValue CreateGlobalVariableInitialValue(DeclarationAst declaration, IScope scope)
+    {
+        var tempGlobal = new GlobalVariable
+        {
+            Name = declaration.Name,
+            FileIndex = declaration.FileIndex,
+            Line = declaration.Line
+        };
+
+        if (declaration.Type is ArrayType arrayType)
+        {
+            tempGlobal.Array = true;
+            tempGlobal.ArrayLength = arrayType.Length;
+            tempGlobal.Type = arrayType.ElementType;
+            tempGlobal.Size = tempGlobal.ArrayLength * arrayType.ElementType.Size;
+        }
+        else
+        {
+            tempGlobal.Type = declaration.Type;
+            tempGlobal.Size = declaration.Type.Size;
+        }
+
+        SetGlobalVariableInitialValue(tempGlobal, declaration, scope);
+        return tempGlobal.InitialValue;
     }
 
     public static void UpdateGlobalVariable(DeclarationAst declaration, IScope scope)

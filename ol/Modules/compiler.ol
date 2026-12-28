@@ -11,22 +11,37 @@ enum BuildEnv : u8 {
 
 build_env: BuildEnv; #const
 
+enum BuildTarget : u32 {
+    Default = 0;
+}
+
 enum LinkerType : u8 {
     Static;
     Dynamic;
 }
 
-set_linker(LinkerType linker) #compiler
+set_linker(LinkerType linker, BuildTarget target = BuildTarget.Default) #compiler
 
 enum OutputType : u8 {
     Executable;
     SharedLibrary;
     StaticLibrary;
+    None;
 }
 
-set_output_type(OutputType type) #compiler
+BuildTarget create_target(string name, OutputType output_type = OutputType.Executable) #compiler
 
-set_output_name(string name) #compiler
+set_output_type(OutputType type, BuildTarget target = BuildTarget.Default) #compiler
+
+set_output_name(string name, BuildTarget target = BuildTarget.Default) #compiler
+
+set_entry_point(string function_name, BuildTarget target = BuildTarget.Default) #compiler
+
+set_entry_point(FunctionAst* function, BuildTarget target = BuildTarget.Default) #compiler
+
+add_export(string function_name, BuildTarget target = BuildTarget.Default) #compiler
+
+add_export(FunctionAst* function, BuildTarget target = BuildTarget.Default) #compiler
 
 enum OutputTypeTableConfiguration : u8 {
     Full;
@@ -34,13 +49,13 @@ enum OutputTypeTableConfiguration : u8 {
     None;
 }
 
-set_output_type_table(OutputTypeTableConfiguration config) #compiler
+set_output_type_table(OutputTypeTableConfiguration config, BuildTarget target = BuildTarget.Default) #compiler
 
-set_output_directory(string path) #compiler
+set_output_directory(string path, BuildTarget target = BuildTarget.Default) #compiler
 
-add_library_directory(string path) #compiler
+add_library_directory(string path, BuildTarget target = BuildTarget.Default) #compiler
 
-copy_to_output_directory(string file) #compiler
+copy_to_output_directory(string file, BuildTarget target = BuildTarget.Default) #compiler
 
 enum OutputArchitecture : u8 {
     None;
@@ -48,7 +63,11 @@ enum OutputArchitecture : u8 {
     Arm64;
 }
 
-set_output_architecture(OutputArchitecture arch) #compiler
+set_output_architecture(OutputArchitecture arch, BuildTarget target = BuildTarget.Default) #compiler
+
+set_emit_debug(bool emit_debug, BuildTarget target = BuildTarget.Default) #compiler
+
+set_output_assembly(bool output_assembly, BuildTarget target = BuildTarget.Default) #compiler
 
 #if os == OS.Windows {
     enum WindowsSubsystem {
@@ -56,9 +75,9 @@ set_output_architecture(OutputArchitecture arch) #compiler
         Windows;
     }
 
-    set_windows_subsystem(WindowsSubsystem subsystem) #compiler
+    set_windows_subsystem(WindowsSubsystem subsystem, BuildTarget target = BuildTarget.Default) #compiler
 
-    add_windows_resource_file(string file) #compiler
+    add_windows_resource_file(string file, BuildTarget target = BuildTarget.Default) #compiler
 }
 
 struct ReleaseOptimizations {
@@ -82,9 +101,19 @@ enum InlineThreshold : u8 {
     Minimum = 2;
 }
 
-get_current_optimizations(ReleaseOptimizations* optimizations) #compiler
+get_current_optimizations(ReleaseOptimizations* optimizations, BuildTarget target = BuildTarget.Default) #compiler
 
-set_optimizations(ReleaseOptimizations* optimizations) #compiler
+set_optimizations(ReleaseOptimizations* optimizations, BuildTarget target = BuildTarget.Default) #compiler
+
+struct CompileOptions {
+    release: bool;
+    no_debug: bool;
+    output_assembly: bool;
+    no_threads: bool;
+    variables: Array<string>;
+}
+
+int compile_file(string entrypoint, CompileOptions* options = null) #compiler
 
 
 ///// Metaprogramming features for code exploration and generation
@@ -191,8 +220,10 @@ bool get_next_compiler_message(CompilerMessage* message) #compiler
 // Functions for code insertion and modification
 FunctionAst* get_function(string name) #compiler
 
+GlobalVariableAst* get_global_variable(string name) #compiler
+
 insert_code(FunctionAst* function, string code) #compiler
 
 add_code(string code) #compiler
 
-set_global_variable_value(GlobalVariableAst* global, string value) #compiler
+set_global_variable_value(GlobalVariableAst* global, string value, BuildTarget target = BuildTarget.Default) #compiler

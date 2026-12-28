@@ -19,15 +19,13 @@ public static class Linker
         Console,
         Windows
     }
-
-    public static WindowsSubsystem Subsystem = WindowsSubsystem.Console;
     #endif
 
-    public static void Link(string[] objectFiles)
+    public static void Link(BuildTarget target, string[] objectFiles)
     {
         // 1. Verify bin directory exists
         string outputDirectory;
-        if (BuildSettings.OutputDirectory == null)
+        if (target.OutputDirectory == null)
         {
             outputDirectory = Path.Combine(BuildSettings.Path, DefaultOutputDirectory);
             if (!Directory.Exists(outputDirectory))
@@ -35,11 +33,11 @@ public static class Linker
         }
         else
         {
-            outputDirectory = BuildSettings.OutputDirectory;
+            outputDirectory = target.OutputDirectory;
         }
 
         // 2. Copy files to the output directory
-        foreach (var file in BuildSettings.FilesToCopy)
+        foreach (var file in target.FilesToCopy)
         {
             var outputPath = Path.Combine(outputDirectory, file.Name);
             if (File.Exists(outputPath))
@@ -64,9 +62,9 @@ public static class Linker
 
         // 4. Run the linker or archiver
         #if _LINUX
-        if (BuildSettings.OutputType == OutputType.StaticLibrary)
+        if (target.OutputType == OutputType.StaticLibrary)
         {
-            outputFile = Path.Combine(outputDirectory, $"lib{BuildSettings.Name}.a");
+            outputFile = Path.Combine(outputDirectory, $"lib{target.Name}.a");
             if (File.Exists(outputFile))
             {
                 File.Delete(outputFile);
@@ -78,32 +76,32 @@ public static class Linker
         }
         else
         {
-            var libraries = string.Join(' ', BuildSettings.LibraryNames.Select(lib => $"-l{lib}"));
-            var libraryDirectories = string.Join(' ', BuildSettings.LibraryDirectories.Select(d => $"-L\"{d}\""));
-            var dependencies = BuildSettings.Linker == LinkerType.Static ?
-                string.Join(' ', BuildSettings.Libraries.Select(lib => GetLibraryName(lib, "a"))) :
-                string.Join(' ', BuildSettings.Libraries.Select(lib => GetLibraryName(lib, "so")));
+            var libraries = string.Join(' ', target.LibraryNames.Select(lib => $"-l{lib}"));
+            var libraryDirectories = string.Join(' ', target.LibraryDirectories.Select(d => $"-L\"{d}\""));
+            var dependencies = target.Linker == LinkerType.Static ?
+                string.Join(' ', target.Libraries.Select(lib => GetLibraryName(lib, "a"))) :
+                string.Join(' ', target.Libraries.Select(lib => GetLibraryName(lib, "so")));
 
-            if (BuildSettings.OutputType == OutputType.SharedLibrary)
+            if (target.OutputType == OutputType.SharedLibrary)
             {
-                outputFile = Path.Combine(outputDirectory, $"lib{BuildSettings.Name}.so");
+                outputFile = Path.Combine(outputDirectory, $"lib{target.Name}.so");
                 linkerArguments = $"-shared -o \"{outputFile}\" {objectFilesArg} {libraryDirectories} --start-group {libraries} {dependencies} --end-group --no-warn-execstack";
             }
             else
             {
                 var libDirectory = DetermineLibDirectory();
                 var defaultObjects = DefaultObjects();
-                outputFile = Path.Combine(outputDirectory, BuildSettings.Name);
-                var linker = DetermineLinker(BuildSettings.Linker, libDirectory);
+                outputFile = Path.Combine(outputDirectory, target.Name);
+                var linker = DetermineLinker(target, libDirectory);
                 linkerArguments = $"{linker} -o \"{outputFile}\" {objectFilesArg} \"{defaultObjects}\" {libraryDirectories} --start-group {libraries} {dependencies} --end-group --no-warn-execstack";
             }
 
             Console.WriteLine($"Linking: ld {linkerArguments}\n");
         }
         #elif _WINDOWS
-        if (BuildSettings.OutputType == OutputType.StaticLibrary)
+        if (target.OutputType == OutputType.StaticLibrary)
         {
-            outputFile = Path.Combine(outputDirectory, $"{BuildSettings.Name}.lib");
+            outputFile = Path.Combine(outputDirectory, $"{target.Name}.lib");
             linkerArguments = $"/lib /out:\"{outputFile}\" {objectFilesArg}";
 
             Console.WriteLine($"Archiving: lld-link.exe {linkerArguments}\n");
@@ -111,25 +109,25 @@ public static class Linker
         else
         {
             var libDirectory = DetermineLibDirectory();
-            var debug = BuildSettings.EmitDebug ? "-debug " : string.Empty;
-            var libraries = string.Join(' ', BuildSettings.LibraryNames.Select(lib => $"{lib}.lib"));
-            var libraryDirectories = string.Join(' ', BuildSettings.LibraryDirectories.Select(d => $"/libpath:\"{d}\""));
-            var dependencies = string.Join(' ', BuildSettings.Libraries.Select(lib => GetLibraryName(lib, "lib")));
-            var resources = string.Join(' ', BuildSettings.ResourceFiles.Select(r => $"\"{r}\""));
+            var debug = target.EmitDebug ? "-debug " : string.Empty;
+            var libraries = string.Join(' ', target.LibraryNames.Select(lib => $"{lib}.lib"));
+            var libraryDirectories = string.Join(' ', target.LibraryDirectories.Select(d => $"/libpath:\"{d}\""));
+            var dependencies = string.Join(' ', target.Libraries.Select(lib => GetLibraryName(lib, "lib")));
+            var resources = string.Join(' ', target.ResourceFiles.Select(r => $"\"{r}\""));
 
-            if (BuildSettings.OutputType == OutputType.SharedLibrary)
+            if (target.OutputType == OutputType.SharedLibrary)
             {
                 var libRuntimeObject = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Runtime\\lib_runtime.obj");
-                outputFile = Path.Combine(outputDirectory, $"{BuildSettings.Name}.dll");
+                outputFile = Path.Combine(outputDirectory, $"{target.Name}.dll");
                 linkerArguments = $"/dll /noentry {debug}/out:\"{outputFile}\" {objectFilesArg} \"{libRuntimeObject}\" {resources} /libpath:\"{libDirectory.FullName}\" {libraryDirectories} {libraries} {dependencies}";
             }
             else
             {
                 var defaultObjects = DefaultObjects();
-                var executableFile = Path.Combine(outputDirectory, BuildSettings.Name);
+                var executableFile = Path.Combine(outputDirectory, target.Name);
                 outputFile = executableFile;
 
-                var subsystem = Subsystem switch
+                var subsystem = target.WindowsSubsystem switch
                 {
                     WindowsSubsystem.Console => "console",
                     WindowsSubsystem.Windows => "windows",
@@ -159,8 +157,8 @@ public static class Linker
 
         if (buildProcess.ExitCode != 0)
         {
-            var action = BuildSettings.OutputType == OutputType.StaticLibrary ? "archive static library" :
-                BuildSettings.OutputType == OutputType.SharedLibrary ? "link shared library" : "link executable";
+            var action = target.OutputType == OutputType.StaticLibrary ? "archive static library" :
+                target.OutputType == OutputType.SharedLibrary ? "link shared library" : "link executable";
             Console.WriteLine($"Unable to {action}, please see output");
             Environment.Exit(ErrorCodes.LinkError);
         }
@@ -237,15 +235,15 @@ public static class Linker
     }
 
     #if _LINUX
-    private static string DetermineLinker(LinkerType linkerType, DirectoryInfo libDirectory)
+    private static string DetermineLinker(BuildTarget target, DirectoryInfo libDirectory)
     {
-        if (linkerType == LinkerType.Static)
+        if (target.Linker == LinkerType.Static)
         {
             return "-static";
         }
 
         string linkerPattern = null, lib = null;
-        switch (BuildSettings.OutputArchitecture)
+        switch (target.OutputArchitecture)
         {
             case OutputArchitecture.X64:
                 linkerPattern = "ld-linux-x86-64.so*";
