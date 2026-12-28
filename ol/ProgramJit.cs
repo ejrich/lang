@@ -723,12 +723,20 @@ internal static unsafe class ProgramJit
                     break;
 
                 case InstructionType.Not:
-                    // dst = ((byte)val == 0) ? 1UL : 0UL
                     EmitLoadULong(il, instr.Value1, localKinds, valueLocals, stackPointerLocal, allocations);
-                    il.Emit(OpCodes.Conv_U1);
-                    il.Emit(OpCodes.Ldc_I4_0);
-                    il.Emit(OpCodes.Ceq);
-                    il.Emit(OpCodes.Conv_U8);
+                    if (instr.Value1.Type.TypeKind == TypeKind.Boolean)
+                    {
+                        // dst = ((byte)val == 0) ? 1UL : 0UL
+                        il.Emit(OpCodes.Conv_U1);
+                        il.Emit(OpCodes.Ldc_I4_0);
+                        il.Emit(OpCodes.Ceq);
+                        il.Emit(OpCodes.Conv_U8);
+                    }
+                    else
+                    {
+                        il.Emit(OpCodes.Not);
+                        EmitZeroMaskToSize(il, instr.Value1.Type.Size);
+                    }
                     il.Emit(OpCodes.Stloc, valueLocals[instr.ValueIndex]);
                     break;
 

@@ -50,6 +50,8 @@ main() {
     imports();
 
     switch_statement();
+
+    bitwise_not();
 }
 
 basic() {
@@ -507,6 +509,55 @@ switch_statement() {
         default;
             print("Foo value = %\n", result);
     }
+}
+
+enum BitFlags : u8 {
+    None = 0;
+    Read = 1;
+    Write = 2;
+    Exec = 4;
+}
+
+const_bitwise_not: s32 = !0; #const
+#assert const_bitwise_not == -1;
+#assert !0x0F == -16;
+
+bitwise_not() {
+    v_u8: u8 = 0x0F;
+    assert(!v_u8 == 0xF0, "!u8");
+    assert(!!v_u8 == v_u8, "!!u8");
+
+    v_u16: u16 = 0x00FF;
+    assert(!v_u16 == 0xFF00, "!u16");
+
+    v_u32: u32 = 0x0000FFFF;
+    assert(!v_u32 == 0xFFFF0000, "!u32");
+
+    v_u64: u64 = 0x00000000FFFFFFFF;
+    assert(!v_u64 == 0xFFFFFFFF00000000, "!u64");
+
+    v_s8: s8 = 0;
+    assert(!v_s8 == -1, "!s8");
+
+    v_s16: s16 = -1;
+    assert(!v_s16 == 0, "!s16");
+
+    v_s32: s32 = 42;
+    assert(!v_s32 == -43, "!s32");
+
+    v_s64: s64 = 0;
+    assert(!v_s64 == -1, "!s64");
+
+    // Bitmask and compound expressions
+    a: u32 = 0xFF;
+    b: u32 = 0x0F;
+    assert((a & !b) == 0xF0, "a & !b");
+    assert(!(a | 0xF00) == 0xFFFFF000, "!(a | 0xF00)");
+
+    // Enum bitflags
+    flags := BitFlags.Read | BitFlags.Write | BitFlags.Exec;
+    flags &= !BitFlags.Write;
+    assert(flags == (BitFlags.Read | BitFlags.Exec), "enum !flags");
 }
 
 #run main();

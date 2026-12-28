@@ -4821,13 +4821,13 @@ public static class TypeChecker
                 switch (unary.Operator)
                 {
                     case UnaryOperator.Not:
-                        if (valueType.TypeKind == TypeKind.Boolean)
+                        if (valueType.TypeKind == TypeKind.Boolean || valueType.TypeKind == TypeKind.Integer || valueType.TypeKind == TypeKind.Enum)
                         {
                             isConstant = valueConstant;
                             return unary.Type = valueType;
                         }
 
-                        ErrorReporter.Report($"Expected type 'bool', but got type '{valueType.Name}'", unary.Value);
+                        ErrorReporter.Report($"Not operator not compatible with type '{valueType.Name}'", unary.Value);
                         return null;
                     case UnaryOperator.Negate:
                         if (valueType.TypeKind == TypeKind.Integer || valueType.TypeKind == TypeKind.Float)

@@ -1325,8 +1325,34 @@ public static unsafe class ProgramRunner
                 case InstructionType.Not:
                 {
                     var value = GetValue(instruction.Value1, registers, stackPointer, allocations, arguments);
-                    var not = !value.Bool;
-                    registers[instruction.ValueIndex] = new Register {Bool = not};
+                    if (instruction.Value1.Type.TypeKind == TypeKind.Boolean)
+                    {
+                        var not = !value.Bool;
+                        registers[instruction.ValueIndex] = new Register {Bool = not};
+                    }
+                    else
+                    {
+                        var register = new Register();
+                        switch (instruction.Value1.Type.Size)
+                        {
+                            case 1:
+                                register.Byte = (byte)~value.Byte;
+                                break;
+                            case 2:
+                                register.UShort = (ushort)~value.UShort;
+                                break;
+                            case 4:
+                                register.UInteger = ~value.UInteger;
+                                break;
+                            case 8:
+                                register.ULong = ~value.ULong;
+                                break;
+                            default:
+                                register.UInteger = ~value.UInteger;
+                                break;
+                        }
+                        registers[instruction.ValueIndex] = register;
+                    }
                     break;
                 }
                 case InstructionType.IntegerNegate:
