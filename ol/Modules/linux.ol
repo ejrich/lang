@@ -1103,6 +1103,8 @@ int __clone_handler() {
 int pthread_create(u64* thread, pthread_attr_t* attr, ThreadProcedure start_routine, void* arg) #extern "c"
 struct pthread_attr_t {}
 
+u8* setlocale(s32 category, u8* locale) #extern "c"
+
 struct Itimerval {
     it_interval: Timeval;
     it_value: Timeval;

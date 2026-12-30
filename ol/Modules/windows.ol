@@ -327,12 +327,17 @@ bool SetCurrentDirectoryA(string lpPathName) #extern "kernel32"
 // Windows
 Handle* GetModuleHandleA(string lpModuleName) #extern "kernel32"
 bool RegisterClassExA(WNDCLASSEXA* wndClass) #extern "user32"
+bool RegisterClassExW(WNDCLASSEXW* wndClass) #extern "user32"
 Handle* LoadCursorA(Handle* hInstance, u64 lpCursorName) #extern "user32"
+Handle* LoadCursorW(Handle* hInstance, u64 lpCursorName) #extern "user32"
 Handle* LoadIconA(Handle* hInstance, string lpIconName) #extern "user32"
+Handle* LoadIconW(Handle* hInstance, u16* lpIconName) #extern "user32"
 Handle* CreateSolidBrush(u32 color) #extern "Gdi32"
 int GetSystemMetrics(int nIndex) #extern "user32"
 s64 DefWindowProcA(Handle* hWnd, MessageType uMsg, u64 wParam, s64 lParam) #extern "user32"
+s64 DefWindowProcW(Handle* hWnd, MessageType uMsg, u64 wParam, s64 lParam) #extern "user32"
 Handle* CreateWindowExA(ExtendedWindowStyle dwExStyle, string lpClassName, string lpWindowName, WindowStyle dwStyle, u32 x, u32 y, u32 nWidth, u32 nWeight, Handle* hWndParent, Handle* hMenu, Handle* hInstance, void* lpParam) #extern "user32"
+Handle* CreateWindowExW(ExtendedWindowStyle dwExStyle, u16* lpClassName, u16* lpWindowName, WindowStyle dwStyle, u32 x, u32 y, u32 nWidth, u32 nHeight, Handle* hWndParent, Handle* hMenu, Handle* hInstance, void* lpParam) #extern "user32"
 s32 SetWindowLongA(Handle* hWnd, s32 nIndex, s64 dwNewLong) #extern "user32"
 bool SetLayeredWindowAttributes(Handle* hWnd, u32 crKey, u8 bAlpha, u32 dwFlags) #extern "user32"
 bool ShowWindow(Handle* hWnd, WindowShow nCmdShow) #extern "user32"
@@ -357,6 +362,21 @@ struct WNDCLASSEXA {
     hbrBackground: Handle*;
     lpszMenuName: u8*;
     lpszClassName: u8*;
+    hIconSm: Handle*;
+}
+
+struct WNDCLASSEXW {
+    cbSize: u32;
+    style: WindowClassStyle;
+    lpfnWndProc: WNDPROC;
+    cbClsExtra: int;
+    cbWndExtra: int;
+    hInstance: Handle*;
+    hIcon: Handle*;
+    hCursor: Handle*;
+    hbrBackground: Handle*;
+    lpszMenuName: u16*;
+    lpszClassName: u16*;
     hIconSm: Handle*;
 }
 
@@ -481,10 +501,13 @@ struct MARGINS {
 bool WaitMessage() #extern "user32"
 s64 SendMessage(Handle* hWnd, MessageType Msg, u64 wParam, s64 lParam) #extern "user32"
 bool SendNotifyMessageA(Handle* hWnd, MessageType Msg, u64 wParam, s64 lParam) #extern "user32"
+bool SendNotifyMessageW(Handle* hWnd, MessageType Msg, u64 wParam, s64 lParam) #extern "user32"
 bool GetMessage(MSG* lpMsg, Handle* hWnd, u32 wMsgFilterMin, u32 wMsgFilterMax) #extern "user32"
 bool PeekMessageA(MSG* lpMsg, Handle* hWnd, u32 wMsgFilterMin, u32 wMsgFilterMax, RemoveMsg wRemoveMsg) #extern "user32"
+bool PeekMessageW(MSG* lpMsg, Handle* hWnd, u32 wMsgFilterMin, u32 wMsgFilterMax, RemoveMsg wRemoveMsg) #extern "user32"
 bool TranslateMessage(MSG* lpMsg) #extern "user32"
 s64 DispatchMessageA(MSG* lpMsg) #extern "user32"
+s64 DispatchMessageW(MSG* lpMsg) #extern "user32"
 s16 GetKeyState(int nVirtKey) #extern "user32"
 bool GetKeyboardState(u8* lpKeyState) #extern "user32"
 int ToAscii(u32 uVirtKey, u32 uScanCode, u8* lpKeyState, u8* lpChar, u32 uFlags) #extern "user32"
