@@ -4,7 +4,8 @@
     #system_library zstd "zstd"
 }
 #if os == OS.Windows {
-    #system_library zstd "zstd" "lib"
+    #library zstd "lib/libzstd"
+    #copy_to_output_directory "lib/libzstd.dll"
 }
 
 // Version constants

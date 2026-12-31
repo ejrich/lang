@@ -218,4 +218,5 @@ test_errors() {
     if os != OS.Windows {
         set_linker(LinkerType.Dynamic);
     }
+    main();
 }
