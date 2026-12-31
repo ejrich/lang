@@ -1149,6 +1149,10 @@ internal static unsafe class ProgramJit
                 il.Emit(OpCodes.Ldc_I8, 0L);
                 break;
 
+            case InstructionValueType.TypeIndex:
+                il.Emit(OpCodes.Ldc_I8, (long)value.ValueIndex);
+                break;
+
             case InstructionValueType.TypeInfo:
                 il.Emit(OpCodes.Ldc_I8, TypeTable.GetTypeInfo(value.ValueIndex).ToInt64());
                 break;

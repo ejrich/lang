@@ -276,6 +276,7 @@ public static class ProgramIRBuilder
                         return value.ConstantValue.Boolean.ToString();
                     case TypeKind.Integer:
                     case TypeKind.Enum:
+                    case TypeKind.Type:
                         return value.ConstantValue.Integer.ToString();
                     case TypeKind.Float:
                         return value.ConstantValue.Double.ToString();
@@ -286,6 +287,8 @@ public static class ProgramIRBuilder
                 return "null";
             case InstructionValueType.Type:
                 return value.Type.Name;
+            case InstructionValueType.TypeIndex:
+                return $"Type {value.ValueIndex}";
             case InstructionValueType.TypeInfo:
                 return $"TypeInfo* {value.ValueIndex}";
             case InstructionValueType.Function:
@@ -1106,6 +1109,7 @@ public static class ProgramIRBuilder
                 break;
             case TypeKind.Integer:
             case TypeKind.Enum:
+            case TypeKind.Type:
                 value.ConstantValue = new Constant {Integer = 0};
                 break;
             case TypeKind.Float:
@@ -1963,7 +1967,7 @@ public static class ProgramIRBuilder
             case IdentifierAst identifierAst:
                 if (identifierAst.TypeIndex.HasValue)
                 {
-                    return GetConstantInteger(identifierAst.TypeIndex.Value);
+                    return GetTypeIndex(identifierAst.TypeIndex.Value);
                 }
                 if (identifierAst.FunctionTypeIndex.HasValue)
                 {
@@ -2096,7 +2100,7 @@ public static class ProgramIRBuilder
             case ExpressionAst expression:
                 return EmitExpression(function, expression, scope);
             case TypeDefinition typeDef:
-                return GetConstantInteger(typeDef.TypeIndex);
+                return GetTypeIndex(typeDef.TypeIndex);
             case CastAst cast:
                 return EmitAndCast(function, cast.Value, scope, cast.TargetType);
         }
@@ -2134,7 +2138,7 @@ public static class ProgramIRBuilder
             case IdentifierAst identifierAst:
                 if (identifierAst.TypeIndex.HasValue)
                 {
-                    return GetConstantInteger(identifierAst.TypeIndex.Value);
+                    return GetTypeIndex(identifierAst.TypeIndex.Value);
                 }
                 if (identifierAst.FunctionTypeIndex.HasValue)
                 {
@@ -2143,7 +2147,7 @@ public static class ProgramIRBuilder
                         var functionDef = (FunctionAst)TypeTable.Types[identifierAst.FunctionTypeIndex.Value];
                         return new InstructionValue { ValueType = InstructionValueType.Function, Type = functionDef, ValueIndex = functionDef.FunctionIndex };
                     }
-                    return GetConstantInteger(identifierAst.FunctionTypeIndex.Value);
+                    return GetTypeIndex(identifierAst.FunctionTypeIndex.Value);
                 }
 
                 var identifier = GetScopeIdentifier(scope, identifierAst.Name, out _);
@@ -2216,6 +2220,8 @@ public static class ProgramIRBuilder
                 break;
             case CallAst call:
                 return call.Name == "type_of" ? GetTypeInfo(call.TypeInfo) : GetConstantInteger(call.TypeInfo.Size);
+            case TypeDefinition typeDef:
+                return GetTypeIndex(typeDef.TypeIndex);
             case ExpressionAst expression:
             {
                 var result = GetConstantValueFromAst(expression, expression.Type, scope);
@@ -2481,6 +2487,11 @@ public static class ProgramIRBuilder
 
     private static InstructionValue GetConstant(ConstantAst constant, bool useRawString = false)
     {
+        if (constant.Type.TypeKind == TypeKind.Type)
+        {
+            return GetTypeIndex((int)constant.Value.Integer);
+        }
+
         var value = new InstructionValue {ValueType = InstructionValueType.Constant, Type = constant.Type};
         if (constant.Type.TypeKind == TypeKind.String)
         {
@@ -2967,6 +2978,12 @@ public static class ProgramIRBuilder
         return EmitLoad(function, TypeTable.AnyType, allocation, scope);
     }
 
+    private static InstructionValue GetTypeIndex(int typeIndex)
+    {
+        TypeTable.Types[typeIndex].Used = true;
+        return new InstructionValue {ValueType = InstructionValueType.TypeIndex, ValueIndex = typeIndex, Type = TypeTable.TypeType};
+    }
+
     private static InstructionValue GetTypeInfo(IType type)
     {
         type.Used = true;
@@ -3374,6 +3391,8 @@ public static class ProgramIRBuilder
             case TypeKind.Enum:
                 var enumAst = (EnumAst)lhs.Type;
                 return EmitInstruction(GetIntCompareInstructionType(op, enumAst.BaseType.Signed), function, type, scope, lhs, rhs);
+            case TypeKind.Type:
+                return EmitInstruction(GetIntCompareInstructionType(op, true), function, type, scope, lhs, rhs);
             case TypeKind.Interface:
                 if (op == Operator.Equality)
                 {
@@ -3445,7 +3464,12 @@ public static class ProgramIRBuilder
                 switch (value.Type.TypeKind)
                 {
                     case TypeKind.Integer:
+                    case TypeKind.Type:
                         var sourceIntegerType = (PrimitiveAst)value.Type;
+                        if (sourceIntegerType.TypeKind == TypeKind.Type && targetIntegerType.Size == sourceIntegerType.Size && targetIntegerType.Signed == sourceIntegerType.Signed)
+                        {
+                            return value;
+                        }
                         castInstruction.Type = GetIntegerCastType(sourceIntegerType, targetIntegerType);
                         break;
                     case TypeKind.Enum:

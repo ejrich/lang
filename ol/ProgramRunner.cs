@@ -139,6 +139,7 @@ public static unsafe class ProgramRunner
                         break;
                     case TypeKind.Integer:
                     case TypeKind.Enum:
+                    case TypeKind.Type:
                         switch (value.Type.Size)
                         {
                             case 1:
@@ -172,6 +173,9 @@ public static unsafe class ProgramRunner
                 break;
             case InstructionValueType.Null:
                 *(IntPtr*)pointer = IntPtr.Zero;
+                break;
+            case InstructionValueType.TypeIndex:
+                *(int*)pointer = value.ValueIndex;
                 break;
             case InstructionValueType.ConstantStruct:
                 var structDef = (StructAst)value.Type;
@@ -1827,6 +1831,8 @@ public static unsafe class ProgramRunner
                 return GetConstant(value);
             case InstructionValueType.Null:
                 return new Register {Pointer = IntPtr.Zero};
+            case InstructionValueType.TypeIndex:
+                return new Register {Integer = value.ValueIndex};
             case InstructionValueType.TypeInfo:
                 var typeInfoPointer = TypeTable.GetTypeInfo(value.ValueIndex);
                 return new Register {Pointer = typeInfoPointer};
@@ -1866,6 +1872,9 @@ public static unsafe class ProgramRunner
             case TypeKind.Enum:
                 var enumType = (EnumAst)value.Type;
                 register = GetIntegerValue(value.ConstantValue, enumType.BaseType);
+                break;
+            case TypeKind.Type:
+                register.Integer = (int)value.ConstantValue.Integer;
                 break;
             case TypeKind.Float:
                 if (value.Type.Size == 4)

@@ -5300,7 +5300,7 @@ public static class TypeChecker
                                     if (argument.TypeKind != TypeKind.Type)
                                     {
                                         argument.Used = true;
-                                        var typeIndex = new ConstantAst {Type = TypeTable.S32Type, Value = new Constant {Integer = argument.TypeIndex}};
+                                        var typeIndex = new ConstantAst {Type = TypeTable.TypeType, Value = new Constant {Integer = argument.TypeIndex}};
                                         call.Arguments[i] = typeIndex;
                                         argumentTypes[i] = typeIndex.Type;
                                     }
@@ -5944,7 +5944,7 @@ public static class TypeChecker
                             if (argument.TypeKind != TypeKind.Type)
                             {
                                 argument.Used = true;
-                                var typeIndex = new ConstantAst {Type = TypeTable.S32Type, Value = new Constant {Integer = argument.TypeIndex}};
+                                var typeIndex = new ConstantAst {Type = TypeTable.TypeType, Value = new Constant {Integer = argument.TypeIndex}};
                                 call.Arguments[i] = typeIndex;
                                 argumentTypes[i] = typeIndex.Type;
                             }

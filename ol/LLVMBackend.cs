@@ -22,6 +22,7 @@ public sealed unsafe class LLVMBackend
     private readonly bool _multiCgu;
     private readonly List<FunctionIR> _ownedFunctions;
     private readonly bool[] _hasTypeInfo;
+    private readonly Dictionary<int, int> _typeIndexMap;
     private readonly string _baseFileName;
 
     private LLVMModuleRef _module;
@@ -96,7 +97,7 @@ public sealed unsafe class LLVMBackend
     private LLVMValueRef _memset;
     private LLVMValueRef _typeTable;
 
-    private LLVMBackend(BuildTarget buildTarget, LLVMTargetRef llvmTarget, string llvmTargetTriple, int cguIndex, bool multiCgu, List<FunctionIR> ownedFunctions, bool[] hasTypeInfo, string baseFileName)
+    private LLVMBackend(BuildTarget buildTarget, LLVMTargetRef llvmTarget, string llvmTargetTriple, int cguIndex, bool multiCgu, List<FunctionIR> ownedFunctions, bool[] hasTypeInfo, Dictionary<int, int> typeIndexMap, string baseFileName)
     {
         _buildTarget = buildTarget;
         _llvmTarget = llvmTarget;
@@ -105,6 +106,7 @@ public sealed unsafe class LLVMBackend
         _multiCgu = multiCgu;
         _ownedFunctions = ownedFunctions;
         _hasTypeInfo = hasTypeInfo;
+        _typeIndexMap = typeIndexMap;
         _baseFileName = baseFileName;
     }
 
@@ -112,7 +114,7 @@ public sealed unsafe class LLVMBackend
     {
         var (llvmTarget, llvmTargetTriple) = InitializeTarget(target);
 
-        CollectReachable(target, out var reachableFunctions, out var hasTypeInfo);
+        CollectReachable(target, out var reachableFunctions, out var hasTypeInfo, out var typeIndexMap);
 
         var cguCount = target.OutputAssembly || target.OutputType == OutputType.StaticLibrary || ThreadPool.Parallelism <= 1 || reachableFunctions.Count < 32
             ? 1
@@ -125,7 +127,7 @@ public sealed unsafe class LLVMBackend
 
         if (!multiCgu)
         {
-            var unit = new LLVMBackend(target, llvmTarget, llvmTargetTriple, 0, false, partitions[0], hasTypeInfo, baseFileName);
+            var unit = new LLVMBackend(target, llvmTarget, llvmTargetTriple, 0, false, partitions[0], hasTypeInfo, typeIndexMap, baseFileName);
             objectFiles[0] = unit.BuildUnit();
         }
         else
@@ -133,7 +135,7 @@ public sealed unsafe class LLVMBackend
             for (var i = 0; i < cguCount; i++)
             {
                 var cguIndex = i;
-                var unit = new LLVMBackend(target, llvmTarget, llvmTargetTriple, cguIndex, true, partitions[cguIndex], hasTypeInfo, $"{baseFileName}_{cguIndex}");
+                var unit = new LLVMBackend(target, llvmTarget, llvmTargetTriple, cguIndex, true, partitions[cguIndex], hasTypeInfo, typeIndexMap, $"{baseFileName}_{cguIndex}");
                 ThreadPool.QueueWork(ThreadPool.CodeGenQueue, _ =>
                 {
                     objectFiles[cguIndex] = unit.BuildUnit();
@@ -157,10 +159,52 @@ public sealed unsafe class LLVMBackend
         return (function.Flags & FunctionFlags.Export) != 0;
     }
 
-    private static void CollectReachable(BuildTarget target, out List<FunctionIR> reachableFunctions, out bool[] hasTypeInfo)
+    private static void CollectReachable(BuildTarget target, out List<FunctionIR> reachableFunctions, out bool[] hasTypeInfo, out Dictionary<int, int> typeIndexMap)
     {
         reachableFunctions = new List<FunctionIR>();
         var typeInfoFlags = new bool[TypeTable.Count];
+
+        void MarkTypeInfoTransitive(IType type)
+        {
+            if (type == null || typeInfoFlags[type.TypeIndex]) return;
+            typeInfoFlags[type.TypeIndex] = true;
+
+            switch (type)
+            {
+                case StructAst structAst:
+                    for (var i = 0; i < structAst.Fields.Count; i++)
+                        MarkTypeInfoTransitive(structAst.Fields[i].Type);
+                    break;
+                case EnumAst enumAst:
+                    MarkTypeInfoTransitive(enumAst.BaseType);
+                    break;
+                case PointerType pointerType:
+                    MarkTypeInfoTransitive(pointerType.PointedType);
+                    break;
+                case ArrayType arrayType:
+                    MarkTypeInfoTransitive(arrayType.ElementType);
+                    break;
+                case UnionAst union:
+                    for (var i = 0; i < union.Fields.Count; i++)
+                        MarkTypeInfoTransitive(union.Fields[i].Type);
+                    break;
+                case CompoundType compoundType:
+                    for (var i = 0; i < compoundType.Types.Length; i++)
+                        MarkTypeInfoTransitive(compoundType.Types[i]);
+                    break;
+                case InterfaceAst interfaceAst:
+                    for (var i = 0; i < interfaceAst.Arguments.Count; i++)
+                        MarkTypeInfoTransitive(interfaceAst.Arguments[i].Type);
+                    MarkTypeInfoTransitive(interfaceAst.ReturnType);
+                    break;
+                case FunctionAst function:
+                    var argCount = (function.Flags & FunctionFlags.Varargs) != 0 ? function.Arguments.Count - 1 : function.Arguments.Count;
+                    for (var i = 0; i < argCount; i++)
+                        MarkTypeInfoTransitive(function.Arguments[i].Type);
+                    MarkTypeInfoTransitive(function.ReturnType);
+                    break;
+            }
+        }
 
         if (target.OutputTypeTable == OutputTypeTableConfiguration.Full)
         {
@@ -172,7 +216,7 @@ public sealed unsafe class LLVMBackend
             {
                 if (TypeTable.Types[i].Used)
                 {
-                    typeInfoFlags[i] = true;
+                    MarkTypeInfoTransitive(TypeTable.Types[i]);
                 }
             }
         }
@@ -196,9 +240,9 @@ public sealed unsafe class LLVMBackend
             {
                 EnqueueFunction(val.ValueIndex);
             }
-            else if (val.ValueType == InstructionValueType.TypeInfo && target.OutputTypeTable != OutputTypeTableConfiguration.None)
+            else if ((val.ValueType == InstructionValueType.TypeInfo || val.ValueType == InstructionValueType.TypeIndex) && target.OutputTypeTable != OutputTypeTableConfiguration.None)
             {
-                typeInfoFlags[val.ValueIndex] = true;
+                MarkTypeInfoTransitive(TypeTable.Types[val.ValueIndex]);
             }
             if (val.Values != null)
             {
@@ -278,6 +322,23 @@ public sealed unsafe class LLVMBackend
         }
 
         hasTypeInfo = typeInfoFlags;
+
+        if (target.OutputTypeTable == OutputTypeTableConfiguration.Used)
+        {
+            typeIndexMap = new Dictionary<int, int>();
+            var nextIndex = 0;
+            for (var i = 0; i < typeInfoFlags.Length; i++)
+            {
+                if (typeInfoFlags[i])
+                {
+                    typeIndexMap[i] = nextIndex++;
+                }
+            }
+        }
+        else
+        {
+            typeIndexMap = null;
+        }
     }
 
     private static List<FunctionIR>[] PartitionFunctions(BuildTarget target, List<FunctionIR> reachableFunctions, int cguCount)
@@ -420,15 +481,36 @@ public sealed unsafe class LLVMBackend
         // 6. Write type table in Unit 0
         if (_cguIndex == 0)
         {
-            for (var i = 0; i < _typeInfos.Length; i++)
+            if (_buildTarget.OutputTypeTable == OutputTypeTableConfiguration.None)
             {
-                if (_typeInfos[i].Handle == IntPtr.Zero)
-                {
-                    _typeInfos[i] = _null;
-                }
+                Span<LLVMValueRef> emptyTypeTable = stackalloc LLVMValueRef[] { _zeroInt, _null };
+                LLVM.SetInitializer(_typeTable, LLVMValueRef.CreateConstNamedStruct(_typeInfoArrayType, emptyTypeTable));
             }
-            var typeArray = CreateConstantArray(_pointerType, _typeInfoArrayType, _typeInfos, "____type_array");
-            LLVM.SetInitializer(_typeTable, typeArray);
+            else if (_typeIndexMap != null)
+            {
+                var compactedTypeInfos = new LLVMValueRef[_typeIndexMap.Count];
+                for (var i = 0; i < _typeInfos.Length; i++)
+                {
+                    if (_typeIndexMap.TryGetValue(i, out var compactedIndex))
+                    {
+                        compactedTypeInfos[compactedIndex] = _typeInfos[i].Handle != IntPtr.Zero ? _typeInfos[i] : _null;
+                    }
+                }
+                var typeArray = CreateConstantArray(_pointerType, _typeInfoArrayType, compactedTypeInfos, "____type_array");
+                LLVM.SetInitializer(_typeTable, typeArray);
+            }
+            else
+            {
+                for (var i = 0; i < _typeInfos.Length; i++)
+                {
+                    if (_typeInfos[i].Handle == IntPtr.Zero)
+                    {
+                        _typeInfos[i] = _null;
+                    }
+                }
+                var typeArray = CreateConstantArray(_pointerType, _typeInfoArrayType, _typeInfos, "____type_array");
+                LLVM.SetInitializer(_typeTable, typeArray);
+            }
         }
 
         // 7. Compile to object file
@@ -2077,6 +2159,8 @@ public sealed unsafe class LLVMBackend
                 return GetConstant(value);
             case InstructionValueType.Null:
                 return _null;
+            case InstructionValueType.TypeIndex:
+                return GetTypeIndexRef(value.ValueIndex);
             case InstructionValueType.TypeInfo:
                 return GetTypeInfoRef(value.ValueIndex);
             case InstructionValueType.Function:
@@ -2090,6 +2174,14 @@ public sealed unsafe class LLVMBackend
                 return fileName;
         }
         return null;
+    }
+
+    private LLVMValueRef GetTypeIndexRef(int typeIndex)
+    {
+        var remappedIndex = _typeIndexMap != null && _typeIndexMap.TryGetValue(typeIndex, out var mapped)
+            ? mapped
+            : typeIndex;
+        return LLVMValueRef.CreateConstInt(_int32Type, (ulong)remappedIndex, false);
     }
 
     private LLVMValueRef GetTypeInfoRef(int typeIndex)
@@ -2213,6 +2305,8 @@ public sealed unsafe class LLVMBackend
                 return GetConstant(value);
             case InstructionValueType.Null:
                 return _null;
+            case InstructionValueType.TypeIndex:
+                return GetTypeIndexRef(value.ValueIndex);
             case InstructionValueType.TypeInfo:
                 return GetTypeInfoRef(value.ValueIndex);
             case InstructionValueType.Function:
@@ -2262,6 +2356,7 @@ public sealed unsafe class LLVMBackend
                 return LLVMValueRef.CreateConstInt(_int1Type, value.ConstantValue.UnsignedInteger, false);
             case TypeKind.Integer:
             case TypeKind.Enum:
+            case TypeKind.Type:
                 return LLVMValueRef.CreateConstInt(GetLLVMType(value.Type), value.ConstantValue.UnsignedInteger, false);
             case TypeKind.Float:
                 return LLVMValueRef.CreateConstReal(GetLLVMType(value.Type), value.ConstantValue.Double);

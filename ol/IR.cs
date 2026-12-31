@@ -216,6 +216,7 @@ public enum InstructionValueType
     Constant,
     Null,
     Type,
+    TypeIndex,
     TypeInfo,
     Function,
     BasicBlock,
