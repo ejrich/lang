@@ -3,6 +3,7 @@
 #if os == OS.Linux {
     #system_library vulkan "vulkan"
     #import X11
+    #import wayland
 
     VK_KHR_XLIB_SURFACE_EXTENSION_NAME := "VK_KHR_xlib_surface";
 
@@ -21,6 +22,24 @@
     VkResult vkCreateXlibSurfaceKHR(VkInstance* instance, VkXlibSurfaceCreateInfoKHR* pCreateInfo, VkAllocationCallbacks* pAllocator, VkSurfaceKHR** pSurface) #extern vulkan
 
     u32 vkGetPhysicalDeviceXlibPresentationSupportKHR(VkPhysicalDevice* physicalDevice, u32 queueFamilyIndex, Display* dpy, u64 visualID) #extern vulkan
+
+    VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME := "VK_KHR_wayland_surface";
+
+    struct VkWaylandSurfaceCreateInfoKHR {
+        sType := VkStructureType.VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
+        pNext: void*;
+        flags: u32;
+        display: wl_display*;
+        surface: wl_surface*;
+    }
+
+    interface VkResult PFN_vkCreateWaylandSurfaceKHR(VkInstance* instance, VkWaylandSurfaceCreateInfoKHR* pCreateInfo, VkAllocationCallbacks* pAllocator, VkSurfaceKHR** pSurface)
+
+    interface u32 PFN_vkGetPhysicalDeviceWaylandPresentationSupportKHR(VkPhysicalDevice* physicalDevice, u32 queueFamilyIndex, wl_display* display)
+
+    VkResult vkCreateWaylandSurfaceKHR(VkInstance* instance, VkWaylandSurfaceCreateInfoKHR* pCreateInfo, VkAllocationCallbacks* pAllocator, VkSurfaceKHR** pSurface) #extern vulkan
+
+    u32 vkGetPhysicalDeviceWaylandPresentationSupportKHR(VkPhysicalDevice* physicalDevice, u32 queueFamilyIndex, wl_display* display) #extern vulkan
 }
 #if os == OS.Windows {
     #system_library vulkan "vulkan-1" "lib"

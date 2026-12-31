@@ -1,5 +1,7 @@
 #assert os == OS.Linux;
 
+#import xkbcommon
+
 struct GC {}
 struct Display {}
 struct _XrmHashBucketRec {}
@@ -295,35 +297,6 @@ enum ModState {
     Button4Mask = 0x800;
     Button5Mask = 0x1000;
 }
-
-XK_BackSpace := 0xFF08; #const
-XK_Tab       := 0xFF09; #const
-XK_Return    := 0xFF0D; #const
-XK_Escape    := 0xFF1B; #const
-XK_Left      := 0xFF51; #const
-XK_Up        := 0xFF52; #const
-XK_Right     := 0xFF53; #const
-XK_Down      := 0xFF54; #const
-XK_F1        := 0xFFBE; #const
-XK_F2        := 0xFFBF; #const
-XK_F3        := 0xFFC0; #const
-XK_F4        := 0xFFC1; #const
-XK_F5        := 0xFFC2; #const
-XK_F6        := 0xFFC3; #const
-XK_F7        := 0xFFC4; #const
-XK_F8        := 0xFFC5; #const
-XK_F9        := 0xFFC6; #const
-XK_F10       := 0xFFC7; #const
-XK_F11       := 0xFFC8; #const
-XK_F12       := 0xFFC9; #const
-XK_Shift_L   := 0xFFE1; #const
-XK_Shift_R   := 0xFFE2; #const
-XK_Control_L := 0xFFE3; #const
-XK_Control_R := 0xFFE4; #const
-XK_Caps_Lock := 0xFFE5; #const
-XK_Alt_L     := 0xFFE9; #const
-XK_Alt_R     := 0xFFEA; #const
-XK_Delete    := 0xFFFF; #const
 
 struct XKeyEvent {
     type: XEventType;
