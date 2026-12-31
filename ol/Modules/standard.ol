@@ -183,6 +183,32 @@ bool array_contains<T>(Array<T> array, T value) {
 // Sorting algorithms
 interface int SortCompare<T>(T a, T b)
 
+sort<T>(Array<T> array) {
+    if array.length <= 1 return;
+
+    depth_limit: s64 = 0;
+    n := array.length;
+    while n > 1 {
+        n >>= 1;
+        depth_limit++;
+    }
+
+    intro_sort_range(array, 0, array.length - 1, depth_limit * 2);
+}
+
+sort<T>(Array<T> array, SortCompare<T> compare) {
+    if array.length <= 1 return;
+
+    depth_limit: s64 = 0;
+    n := array.length;
+    while n > 1 {
+        n >>= 1;
+        depth_limit++;
+    }
+
+    intro_sort_range(array, 0, array.length - 1, depth_limit * 2, compare);
+}
+
 bubble_sort<T>(Array<T> array) {
     each i in 1..array.length {
         swapped := false;
@@ -214,6 +240,113 @@ bubble_sort<T>(Array<T> array, SortCompare<T> compare) {
 
         if !swapped break;
     }
+}
+
+insertion_sort<T>(Array<T> array) {
+    if array.length <= 1 return;
+    insertion_sort_range(array, 0, array.length - 1);
+}
+
+insertion_sort<T>(Array<T> array, SortCompare<T> compare) {
+    if array.length <= 1 return;
+    insertion_sort_range(array, 0, array.length - 1, compare);
+}
+
+heap_sort<T>(Array<T> array) {
+    if array.length <= 1 return;
+    heap_sort_range(array, 0, array.length - 1);
+}
+
+heap_sort<T>(Array<T> array, SortCompare<T> compare) {
+    if array.length <= 1 return;
+    heap_sort_range(array, 0, array.length - 1, compare);
+}
+
+quick_sort<T>(Array<T> array) {
+    if array.length <= 1 return;
+    quick_sort_range(array, 0, array.length - 1);
+}
+
+quick_sort<T>(Array<T> array, SortCompare<T> compare) {
+    if array.length <= 1 return;
+    quick_sort_range(array, 0, array.length - 1, compare);
+}
+
+merge_sort<T>(Array<T> array, Allocate allocator = default_allocator, Free free = default_free) {
+    if array.length <= 1 return;
+
+    temp := cast(T*, allocator(array.length * size_of(T)));
+    merge_sort_range(array.data, temp, 0, array.length - 1);
+    if free != null free(temp);
+}
+
+merge_sort<T>(Array<T> array, SortCompare<T> compare, Allocate allocator = default_allocator, Free free = default_free) {
+    if array.length <= 1 return;
+
+    temp := cast(T*, allocator(array.length * size_of(T)));
+    merge_sort_range(array.data, temp, 0, array.length - 1, compare);
+    if free != null free(temp);
+}
+
+bool is_sorted<T>(Array<T> array) {
+    if array.length <= 1 return true;
+
+    each i in 0..array.length - 2 {
+        if array[i] > array[i + 1] return false;
+    }
+
+    return true;
+}
+
+bool is_sorted<T>(Array<T> array, SortCompare<T> compare) {
+    if array.length <= 1 return true;
+
+    each i in 0..array.length - 2 {
+        if compare(array[i], array[i + 1]) > 0 return false;
+    }
+
+    return true;
+}
+
+s64 binary_search<T>(Array<T> array, T value) {
+    low: s64 = 0;
+    high := array.length - 1;
+
+    while low <= high {
+        mid := low + (high - low) / 2;
+        if array[mid] < value {
+            low = mid + 1;
+        }
+        else if array[mid] > value {
+            high = mid - 1;
+        }
+        else {
+            return mid;
+        }
+    }
+
+    return -1;
+}
+
+s64 binary_search<T>(Array<T> array, T value, SortCompare<T> compare) {
+    low: s64 = 0;
+    high := array.length - 1;
+
+    while low <= high {
+        mid := low + (high - low) / 2;
+        comparison := compare(array[mid], value);
+        if comparison < 0 {
+            low = mid + 1;
+        }
+        else if comparison > 0 {
+            high = mid - 1;
+        }
+        else {
+            return mid;
+        }
+    }
+
+    return -1;
 }
 
 
@@ -1308,7 +1441,7 @@ bool, Array<FileEntry> get_files_in_directory(string path, Allocate allocator = 
     }
 
     // Sort by name
-    bubble_sort(files, file_entry_compare);
+    sort(files, file_entry_compare);
 
     return true, files;
 }
@@ -1846,6 +1979,406 @@ CpuFeatures get_cpu_features() {
 }
 
 #private
+
+INTRO_SORT_INSERTION_THRESHOLD := 16; #const
+
+insertion_sort_range<T>(Array<T> array, s64 low, s64 high) {
+    if low >= high return;
+
+    each i in low + 1..high {
+        key := array[i];
+        j := i - 1;
+        while j >= low && array[j] > key {
+            array[j + 1] = array[j];
+            j--;
+        }
+        array[j + 1] = key;
+    }
+}
+
+insertion_sort_range<T>(Array<T> array, s64 low, s64 high, SortCompare<T> compare) {
+    if low >= high return;
+
+    each i in low + 1..high {
+        key := array[i];
+        j := i - 1;
+        while j >= low && compare(array[j], key) > 0 {
+            array[j + 1] = array[j];
+            j--;
+        }
+        array[j + 1] = key;
+    }
+}
+
+heap_sift_down<T>(Array<T> array, s64 base, s64 root, s64 end) {
+    while true {
+        child := root * 2 + 1;
+        if child > end break;
+
+        swap_idx := root;
+        if array[base + swap_idx] < array[base + child] {
+            swap_idx = child;
+        }
+        if child + 1 <= end && array[base + swap_idx] < array[base + child + 1] {
+            swap_idx = child + 1;
+        }
+        if swap_idx == root break;
+
+        temp := array[base + root];
+        array[base + root] = array[base + swap_idx];
+        array[base + swap_idx] = temp;
+        root = swap_idx;
+    }
+}
+
+heap_sift_down<T>(Array<T> array, s64 base, s64 root, s64 end, SortCompare<T> compare) {
+    while true {
+        child := root * 2 + 1;
+        if child > end break;
+
+        swap_idx := root;
+        if compare(array[base + swap_idx], array[base + child]) < 0 {
+            swap_idx = child;
+        }
+        if child + 1 <= end && compare(array[base + swap_idx], array[base + child + 1]) < 0 {
+            swap_idx = child + 1;
+        }
+        if swap_idx == root break;
+
+        temp := array[base + root];
+        array[base + root] = array[base + swap_idx];
+        array[base + swap_idx] = temp;
+        root = swap_idx;
+    }
+}
+
+heap_sort_range<T>(Array<T> array, s64 low, s64 high) {
+    n := high - low + 1;
+    if n <= 1 return;
+
+    start := (n - 2) / 2;
+    while start >= 0 {
+        heap_sift_down(array, low, start, n - 1);
+        start--;
+    }
+
+    end := n - 1;
+    while end > 0 {
+        temp := array[low + end];
+        array[low + end] = array[low];
+        array[low] = temp;
+        end--;
+        heap_sift_down(array, low, 0, end);
+    }
+}
+
+heap_sort_range<T>(Array<T> array, s64 low, s64 high, SortCompare<T> compare) {
+    n := high - low + 1;
+    if n <= 1 return;
+
+    start := (n - 2) / 2;
+    while start >= 0 {
+        heap_sift_down(array, low, start, n - 1, compare);
+        start--;
+    }
+
+    end := n - 1;
+    while end > 0 {
+        temp := array[low + end];
+        array[low + end] = array[low];
+        array[low] = temp;
+        end--;
+        heap_sift_down(array, low, 0, end, compare);
+    }
+}
+
+intro_sort_range<T>(Array<T> array, s64 low, s64 high, s64 depth_limit) {
+    while low < high {
+        if high - low + 1 <= INTRO_SORT_INSERTION_THRESHOLD {
+            insertion_sort_range(array, low, high);
+            return;
+        }
+
+        if depth_limit == 0 {
+            heap_sort_range(array, low, high);
+            return;
+        }
+
+        depth_limit--;
+        mid := low + (high - low) / 2;
+
+        if array[mid] < array[low] {
+            temp := array[low];
+            array[low] = array[mid];
+            array[mid] = temp;
+        }
+        if array[high] < array[low] {
+            temp := array[low];
+            array[low] = array[high];
+            array[high] = temp;
+        }
+        if array[high] < array[mid] {
+            temp := array[mid];
+            array[mid] = array[high];
+            array[high] = temp;
+        }
+
+        pivot := array[mid];
+        i := low - 1;
+        j := high + 1;
+
+        while true {
+            i++;
+            while array[i] < pivot i++;
+
+            j--;
+            while array[j] > pivot j--;
+
+            if i >= j break;
+
+            temp := array[i];
+            array[i] = array[j];
+            array[j] = temp;
+        }
+
+        if j - low < high - j {
+            intro_sort_range(array, low, j, depth_limit);
+            low = j + 1;
+        }
+        else {
+            intro_sort_range(array, j + 1, high, depth_limit);
+            high = j;
+        }
+    }
+}
+
+intro_sort_range<T>(Array<T> array, s64 low, s64 high, s64 depth_limit, SortCompare<T> compare) {
+    while low < high {
+        if high - low + 1 <= INTRO_SORT_INSERTION_THRESHOLD {
+            insertion_sort_range(array, low, high, compare);
+            return;
+        }
+
+        if depth_limit == 0 {
+            heap_sort_range(array, low, high, compare);
+            return;
+        }
+
+        depth_limit--;
+        mid := low + (high - low) / 2;
+
+        if compare(array[mid], array[low]) < 0 {
+            temp := array[low];
+            array[low] = array[mid];
+            array[mid] = temp;
+        }
+        if compare(array[high], array[low]) < 0 {
+            temp := array[low];
+            array[low] = array[high];
+            array[high] = temp;
+        }
+        if compare(array[high], array[mid]) < 0 {
+            temp := array[mid];
+            array[mid] = array[high];
+            array[high] = temp;
+        }
+
+        pivot := array[mid];
+        i := low - 1;
+        j := high + 1;
+
+        while true {
+            i++;
+            while compare(array[i], pivot) < 0 i++;
+
+            j--;
+            while compare(array[j], pivot) > 0 j--;
+
+            if i >= j break;
+
+            temp := array[i];
+            array[i] = array[j];
+            array[j] = temp;
+        }
+
+        if j - low < high - j {
+            intro_sort_range(array, low, j, depth_limit, compare);
+            low = j + 1;
+        }
+        else {
+            intro_sort_range(array, j + 1, high, depth_limit, compare);
+            high = j;
+        }
+    }
+}
+
+quick_sort_range<T>(Array<T> array, s64 low, s64 high) {
+    while low < high {
+        mid := low + (high - low) / 2;
+
+        if array[mid] < array[low] {
+            temp := array[low];
+            array[low] = array[mid];
+            array[mid] = temp;
+        }
+        if array[high] < array[low] {
+            temp := array[low];
+            array[low] = array[high];
+            array[high] = temp;
+        }
+        if array[high] < array[mid] {
+            temp := array[mid];
+            array[mid] = array[high];
+            array[high] = temp;
+        }
+
+        pivot := array[mid];
+        i := low - 1;
+        j := high + 1;
+
+        while true {
+            i++;
+            while array[i] < pivot i++;
+
+            j--;
+            while array[j] > pivot j--;
+
+            if i >= j break;
+
+            temp := array[i];
+            array[i] = array[j];
+            array[j] = temp;
+        }
+
+        if j - low < high - j {
+            quick_sort_range(array, low, j);
+            low = j + 1;
+        }
+        else {
+            quick_sort_range(array, j + 1, high);
+            high = j;
+        }
+    }
+}
+
+quick_sort_range<T>(Array<T> array, s64 low, s64 high, SortCompare<T> compare) {
+    while low < high {
+        mid := low + (high - low) / 2;
+
+        if compare(array[mid], array[low]) < 0 {
+            temp := array[low];
+            array[low] = array[mid];
+            array[mid] = temp;
+        }
+        if compare(array[high], array[low]) < 0 {
+            temp := array[low];
+            array[low] = array[high];
+            array[high] = temp;
+        }
+        if compare(array[high], array[mid]) < 0 {
+            temp := array[mid];
+            array[mid] = array[high];
+            array[high] = temp;
+        }
+
+        pivot := array[mid];
+        i := low - 1;
+        j := high + 1;
+
+        while true {
+            i++;
+            while compare(array[i], pivot) < 0 i++;
+
+            j--;
+            while compare(array[j], pivot) > 0 j--;
+
+            if i >= j break;
+
+            temp := array[i];
+            array[i] = array[j];
+            array[j] = temp;
+        }
+
+        if j - low < high - j {
+            quick_sort_range(array, low, j, compare);
+            low = j + 1;
+        }
+        else {
+            quick_sort_range(array, j + 1, high, compare);
+            high = j;
+        }
+    }
+}
+
+merge_sort_range<T>(T* data, T* temp, s64 low, s64 high) {
+    if low >= high return;
+
+    mid := low + (high - low) / 2;
+    merge_sort_range(data, temp, low, mid);
+    merge_sort_range(data, temp, mid + 1, high);
+
+    if !(data[mid] > data[mid + 1]) return;
+
+    i := low;
+    j := mid + 1;
+    k := low;
+
+    while i <= mid && j <= high {
+        if data[i] > data[j] {
+            temp[k++] = data[j++];
+        }
+        else {
+            temp[k++] = data[i++];
+        }
+    }
+
+    while i <= mid {
+        temp[k++] = data[i++];
+    }
+
+    while j <= high {
+        temp[k++] = data[j++];
+    }
+
+    each idx in low..high {
+        data[idx] = temp[idx];
+    }
+}
+
+merge_sort_range<T>(T* data, T* temp, s64 low, s64 high, SortCompare<T> compare) {
+    if low >= high return;
+
+    mid := low + (high - low) / 2;
+    merge_sort_range(data, temp, low, mid, compare);
+    merge_sort_range(data, temp, mid + 1, high, compare);
+
+    if compare(data[mid], data[mid + 1]) <= 0 return;
+
+    i := low;
+    j := mid + 1;
+    k := low;
+
+    while i <= mid && j <= high {
+        if compare(data[i], data[j]) <= 0 {
+            temp[k++] = data[i++];
+        }
+        else {
+            temp[k++] = data[j++];
+        }
+    }
+
+    while i <= mid {
+        temp[k++] = data[i++];
+    }
+
+    while j <= high {
+        temp[k++] = data[j++];
+    }
+
+    each idx in low..high {
+        data[idx] = temp[idx];
+    }
+}
 
 int file_entry_compare(FileEntry a, FileEntry b) {
     return string_compare(a.name, b.name);
