@@ -40,6 +40,10 @@ struct xdg_popup {}
 struct zxdg_decoration_manager_v1 {}
 struct zxdg_toplevel_decoration_v1 {}
 
+// xdg-toplevel-icon-v1 protocol proxy types
+struct xdg_toplevel_icon_manager_v1 {}
+struct xdg_toplevel_icon_v1 {}
+
 // Core Wayland utility structs and unions
 struct wl_message {
     name: u8*;
@@ -521,6 +525,17 @@ xdg_popup_interface: wl_interface;
 zxdg_decoration_manager_v1_interface: wl_interface;
 zxdg_toplevel_decoration_v1_interface: wl_interface;
 
+xdg_toplevel_icon_manager_v1_interface: wl_interface;
+xdg_toplevel_icon_v1_interface: wl_interface;
+
+interface xdg_toplevel_icon_manager_v1_icon_size_callback(void* data, xdg_toplevel_icon_manager_v1* manager, s32 size)
+interface xdg_toplevel_icon_manager_v1_done_callback(void* data, xdg_toplevel_icon_manager_v1* manager)
+
+struct xdg_toplevel_icon_manager_v1_listener {
+    icon_size: xdg_toplevel_icon_manager_v1_icon_size_callback;
+    done: xdg_toplevel_icon_manager_v1_done_callback;
+}
+
 init_wayland_interfaces() {
     if wayland_interfaces_initialized return;
     wayland_interfaces_initialized = true;
@@ -934,6 +949,32 @@ init_wayland_interfaces() {
         method_count = 3; methods = &zxdg_toplevel_decoration_v1_requests[0];
         event_count = 1;  events = &zxdg_toplevel_decoration_v1_events[0];
     }
+
+    // xdg-toplevel-icon-v1
+    xdg_toplevel_icon_types[2] = &xdg_toplevel_icon_v1_interface;
+    xdg_toplevel_icon_types[3] = &xdg_toplevel_interface;
+    xdg_toplevel_icon_types[4] = &xdg_toplevel_icon_v1_interface;
+    xdg_toplevel_icon_types[5] = &wl_buffer_interface;
+
+    xdg_toplevel_icon_manager_v1_requests[0] = { name = "destroy".data;     signature = "".data;    types = &xdg_toplevel_icon_types[0]; }
+    xdg_toplevel_icon_manager_v1_requests[1] = { name = "create_icon".data; signature = "n".data;   types = &xdg_toplevel_icon_types[2]; }
+    xdg_toplevel_icon_manager_v1_requests[2] = { name = "set_icon".data;    signature = "o?o".data; types = &xdg_toplevel_icon_types[3]; }
+    xdg_toplevel_icon_manager_v1_events[0]   = { name = "icon_size".data;   signature = "i".data;   types = &xdg_toplevel_icon_types[0]; }
+    xdg_toplevel_icon_manager_v1_events[1]   = { name = "done".data;        signature = "".data;    types = &xdg_toplevel_icon_types[0]; }
+    xdg_toplevel_icon_manager_v1_interface = {
+        name = "xdg_toplevel_icon_manager_v1".data; version = 1;
+        method_count = 3; methods = &xdg_toplevel_icon_manager_v1_requests[0];
+        event_count = 2;  events = &xdg_toplevel_icon_manager_v1_events[0];
+    }
+
+    xdg_toplevel_icon_v1_requests[0] = { name = "destroy".data;    signature = "".data;   types = &xdg_toplevel_icon_types[0]; }
+    xdg_toplevel_icon_v1_requests[1] = { name = "set_name".data;   signature = "s".data;  types = &xdg_toplevel_icon_types[0]; }
+    xdg_toplevel_icon_v1_requests[2] = { name = "add_buffer".data; signature = "oi".data; types = &xdg_toplevel_icon_types[5]; }
+    xdg_toplevel_icon_v1_interface = {
+        name = "xdg_toplevel_icon_v1".data; version = 1;
+        method_count = 3; methods = &xdg_toplevel_icon_v1_requests[0];
+        event_count = 0;  events = null;
+    }
 }
 
 // Protocol request wrappers
@@ -984,6 +1025,32 @@ wl_region* wl_compositor_create_region(wl_compositor* compositor) {
 
 wl_compositor_destroy(wl_compositor* compositor) {
     wl_proxy_destroy(cast(wl_proxy*, compositor));
+}
+
+wl_shm_pool* wl_shm_create_pool(wl_shm* shm, s32 fd, s32 size) {
+    init_wayland_interfaces();
+    proxy := cast(wl_proxy*, shm);
+    return cast(wl_shm_pool*, wl_proxy_marshal_flags(proxy, 0, &wl_shm_pool_interface, wl_proxy_get_version(proxy), 0, null, fd, size));
+}
+
+wl_shm_destroy(wl_shm* shm) {
+    wl_proxy_destroy(cast(wl_proxy*, shm));
+}
+
+wl_buffer* wl_shm_pool_create_buffer(wl_shm_pool* pool, s32 offset, s32 width, s32 height, s32 stride, u32 format) {
+    init_wayland_interfaces();
+    proxy := cast(wl_proxy*, pool);
+    return cast(wl_buffer*, wl_proxy_marshal_flags(proxy, 0, &wl_buffer_interface, wl_proxy_get_version(proxy), 0, null, offset, width, height, stride, format));
+}
+
+wl_shm_pool_destroy(wl_shm_pool* pool) {
+    proxy := cast(wl_proxy*, pool);
+    wl_proxy_marshal_flags(proxy, 1, null, wl_proxy_get_version(proxy), WL_MARSHAL_FLAG_DESTROY);
+}
+
+wl_buffer_destroy(wl_buffer* buffer) {
+    proxy := cast(wl_proxy*, buffer);
+    wl_proxy_marshal_flags(proxy, 0, null, wl_proxy_get_version(proxy), WL_MARSHAL_FLAG_DESTROY);
 }
 
 s32 wl_surface_add_listener(wl_surface* surface, wl_surface_listener* listener, void* data) {
@@ -1346,6 +1413,42 @@ zxdg_toplevel_decoration_v1_unset_mode(zxdg_toplevel_decoration_v1* decoration) 
     wl_proxy_marshal_flags(proxy, 2, null, wl_proxy_get_version(proxy), 0);
 }
 
+// xdg-toplevel-icon-v1 wrappers
+s32 xdg_toplevel_icon_manager_v1_add_listener(xdg_toplevel_icon_manager_v1* manager, xdg_toplevel_icon_manager_v1_listener* listener, void* data) {
+    return wl_proxy_add_listener(cast(wl_proxy*, manager), listener, data);
+}
+
+xdg_toplevel_icon_manager_v1_destroy(xdg_toplevel_icon_manager_v1* manager) {
+    proxy := cast(wl_proxy*, manager);
+    wl_proxy_marshal_flags(proxy, 0, null, wl_proxy_get_version(proxy), WL_MARSHAL_FLAG_DESTROY);
+}
+
+xdg_toplevel_icon_v1* xdg_toplevel_icon_manager_v1_create_icon(xdg_toplevel_icon_manager_v1* manager) {
+    init_wayland_interfaces();
+    proxy := cast(wl_proxy*, manager);
+    return cast(xdg_toplevel_icon_v1*, wl_proxy_marshal_flags(proxy, 1, &xdg_toplevel_icon_v1_interface, wl_proxy_get_version(proxy), 0, null));
+}
+
+xdg_toplevel_icon_manager_v1_set_icon(xdg_toplevel_icon_manager_v1* manager, xdg_toplevel* toplevel, xdg_toplevel_icon_v1* icon) {
+    proxy := cast(wl_proxy*, manager);
+    wl_proxy_marshal_flags(proxy, 2, null, wl_proxy_get_version(proxy), 0, toplevel, icon);
+}
+
+xdg_toplevel_icon_v1_destroy(xdg_toplevel_icon_v1* icon) {
+    proxy := cast(wl_proxy*, icon);
+    wl_proxy_marshal_flags(proxy, 0, null, wl_proxy_get_version(proxy), WL_MARSHAL_FLAG_DESTROY);
+}
+
+xdg_toplevel_icon_v1_set_name(xdg_toplevel_icon_v1* icon, u8* icon_name) {
+    proxy := cast(wl_proxy*, icon);
+    wl_proxy_marshal_flags(proxy, 1, null, wl_proxy_get_version(proxy), 0, icon_name);
+}
+
+xdg_toplevel_icon_v1_add_buffer(xdg_toplevel_icon_v1* icon, wl_buffer* buffer, s32 scale) {
+    proxy := cast(wl_proxy*, icon);
+    wl_proxy_marshal_flags(proxy, 2, null, wl_proxy_get_version(proxy), 0, buffer, scale);
+}
+
 #private
 
 wayland_interfaces_initialized := false;
@@ -1400,3 +1503,8 @@ xdg_decoration_types: CArray<wl_interface*>[4];
 zxdg_decoration_manager_v1_requests: CArray<wl_message>[2];
 zxdg_toplevel_decoration_v1_requests: CArray<wl_message>[3];
 zxdg_toplevel_decoration_v1_events: CArray<wl_message>[1];
+
+xdg_toplevel_icon_types: CArray<wl_interface*>[7];
+xdg_toplevel_icon_manager_v1_requests: CArray<wl_message>[3];
+xdg_toplevel_icon_manager_v1_events: CArray<wl_message>[2];
+xdg_toplevel_icon_v1_requests: CArray<wl_message>[3];
