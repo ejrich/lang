@@ -108,15 +108,15 @@ s32 wl_fixed_from_int(s32 value) #inline {
 // libwayland-client core externs
 wl_event_queue_destroy(wl_event_queue* queue) #extern wayland
 
-wl_proxy* wl_proxy_marshal_flags(wl_proxy* proxy, u32 opcode, wl_interface* iface, u32 version, u32 flags, ...) #extern wayland
+wl_proxy* wl_proxy_marshal_flags(wl_proxy* proxy, u32 opcode, wl_interface* iface, u32 version, u32 flags, ... args) #extern wayland
 wl_proxy* wl_proxy_marshal_array_flags(wl_proxy* proxy, u32 opcode, wl_interface* iface, u32 version, u32 flags, wl_argument* args) #extern wayland
-wl_proxy_marshal(wl_proxy* proxy, u32 opcode, ...) #extern wayland
+wl_proxy_marshal(wl_proxy* proxy, u32 opcode, ... args) #extern wayland
 wl_proxy_marshal_array(wl_proxy* proxy, u32 opcode, wl_argument* args) #extern wayland
 wl_proxy* wl_proxy_create(wl_proxy* factory, wl_interface* iface) #extern wayland
 void* wl_proxy_create_wrapper(void* proxy) #extern wayland
 wl_proxy_wrapper_destroy(void* proxy_wrapper) #extern wayland
-wl_proxy* wl_proxy_marshal_constructor(wl_proxy* proxy, u32 opcode, wl_interface* iface, ...) #extern wayland
-wl_proxy* wl_proxy_marshal_constructor_versioned(wl_proxy* proxy, u32 opcode, wl_interface* iface, u32 version, ...) #extern wayland
+wl_proxy* wl_proxy_marshal_constructor(wl_proxy* proxy, u32 opcode, wl_interface* iface, ... args) #extern wayland
+wl_proxy* wl_proxy_marshal_constructor_versioned(wl_proxy* proxy, u32 opcode, wl_interface* iface, u32 version, ... args) #extern wayland
 wl_proxy* wl_proxy_marshal_array_constructor(wl_proxy* proxy, u32 opcode, wl_argument* args, wl_interface* iface) #extern wayland
 wl_proxy* wl_proxy_marshal_array_constructor_versioned(wl_proxy* proxy, u32 opcode, wl_argument* args, wl_interface* iface, u32 version) #extern wayland
 wl_proxy_destroy(wl_proxy* proxy) #extern wayland
