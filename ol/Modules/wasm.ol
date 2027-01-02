@@ -3,14 +3,14 @@
 WASM_PAGE_SIZE: u64 = 65536; #const
 
 // Memory & heap
-u64   wasm_memory_size() #wasm
-s64   wasm_memory_grow(s64 delta_pages) #wasm
+u64 wasm_memory_size() #wasm
+s64 wasm_memory_grow(s64 delta_pages) #wasm
 void* wasm_heap_base() #wasm
-      wasm_memory_copy(void* dst, void* src, u64 len) #wasm
-      wasm_memory_fill(void* dst, u8 value, u64 len) #wasm
+wasm_memory_copy(void* dst, void* src, u64 len) #wasm
+wasm_memory_fill(void* dst, u8 value, u64 len) #wasm
 
 // Control / debug
-      wasm_trap() #wasm
+wasm_trap() #wasm
 
 // Bit manipulation
 u32 wasm_clz32(u32 value) #wasm

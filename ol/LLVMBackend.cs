@@ -2735,22 +2735,22 @@ public sealed unsafe class LLVMBackend
         }
 
         var is64BitReturn = callee.ReturnType.Size == 8;
-        var intRetType = is64BitReturn ? _int64Type : _int32Type;
+        var intReturnType = is64BitReturn ? _int64Type : _int32Type;
         var intSuffix = is64BitReturn ? "i64" : "i32";
-        var floatRetType = is64BitReturn ? _doubleType : _floatType;
+        var floatReturnType = is64BitReturn ? _doubleType : _floatType;
         var floatSuffix = is64BitReturn ? "f64" : "f32";
 
         switch (callee.Name)
         {
             case "wasm_memory_size":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic("llvm.wasm.memory.size.i64", _int64Type, new[] { _int32Type });
-                return _builder.BuildCall2(fnType, fn, new[] { _zeroInt }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic("llvm.wasm.memory.size.i64", _int64Type, new[] { _int32Type });
+                return _builder.BuildCall2(type, function, new[] { _zeroInt }, string.Empty);
             }
             case "wasm_memory_grow":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic("llvm.wasm.memory.grow.i64", _int64Type, new[] { _int32Type, _int64Type });
-                return _builder.BuildCall2(fnType, fn, new[] { _zeroInt, args[0] }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic("llvm.wasm.memory.grow.i64", _int64Type, new[] { _int32Type, _int64Type });
+                return _builder.BuildCall2(type, function, new[] { _zeroInt, args[0] }, string.Empty);
             }
             case "wasm_heap_base":
             {
@@ -2762,94 +2762,94 @@ public sealed unsafe class LLVMBackend
             }
             case "wasm_memory_copy":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic("llvm.memmove.p0.p0.i64", _voidType, new[] { _pointerType, _pointerType, _int64Type, _int1Type });
+                var (function, type) = GetOrCreateIntrinsic("llvm.memmove.p0.p0.i64", _voidType, new[] { _pointerType, _pointerType, _int64Type, _int1Type });
                 var volatileFlag = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
-                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[1], args[2], volatileFlag }, string.Empty);
+                return _builder.BuildCall2(type, function, new[] { args[0], args[1], args[2], volatileFlag }, string.Empty);
             }
             case "wasm_memory_fill":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic("llvm.memset.p0.i64", _voidType, new[] { _pointerType, _int8Type, _int64Type, _int1Type });
+                var (function, type) = GetOrCreateIntrinsic("llvm.memset.p0.i64", _voidType, new[] { _pointerType, _int8Type, _int64Type, _int1Type });
                 var volatileFlag = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
-                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[1], args[2], volatileFlag }, string.Empty);
+                return _builder.BuildCall2(type, function, new[] { args[0], args[1], args[2], volatileFlag }, string.Empty);
             }
             case "wasm_trap":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic("llvm.trap", _voidType, ReadOnlySpan<LLVMTypeRef>.Empty);
-                return _builder.BuildCall2(fnType, fn, Array.Empty<LLVMValueRef>(), string.Empty);
+                var (function, type) = GetOrCreateIntrinsic("llvm.trap", _voidType, ReadOnlySpan<LLVMTypeRef>.Empty);
+                return _builder.BuildCall2(type, function, Array.Empty<LLVMValueRef>(), string.Empty);
             }
             case "wasm_clz32":
             case "wasm_clz64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.ctlz.{intSuffix}", intRetType, new[] { intRetType, _int1Type });
+                var (function, type) = GetOrCreateIntrinsic($"llvm.ctlz.{intSuffix}", intReturnType, new[] { intReturnType, _int1Type });
                 var isZeroPoison = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
-                return _builder.BuildCall2(fnType, fn, new[] { args[0], isZeroPoison }, string.Empty);
+                return _builder.BuildCall2(type, function, new[] { args[0], isZeroPoison }, string.Empty);
             }
             case "wasm_ctz32":
             case "wasm_ctz64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.cttz.{intSuffix}", intRetType, new[] { intRetType, _int1Type });
+                var (function, type) = GetOrCreateIntrinsic($"llvm.cttz.{intSuffix}", intReturnType, new[] { intReturnType, _int1Type });
                 var isZeroPoison = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
-                return _builder.BuildCall2(fnType, fn, new[] { args[0], isZeroPoison }, string.Empty);
+                return _builder.BuildCall2(type, function, new[] { args[0], isZeroPoison }, string.Empty);
             }
             case "wasm_popcnt32":
             case "wasm_popcnt64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.ctpop.{intSuffix}", intRetType, new[] { intRetType });
-                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic($"llvm.ctpop.{intSuffix}", intReturnType, new[] { intReturnType });
+                return _builder.BuildCall2(type, function, new[] { args[0] }, string.Empty);
             }
             case "wasm_rotl32":
             case "wasm_rotl64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.fshl.{intSuffix}", intRetType, new[] { intRetType, intRetType, intRetType });
-                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[0], args[1] }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic($"llvm.fshl.{intSuffix}", intReturnType, new[] { intReturnType, intReturnType, intReturnType });
+                return _builder.BuildCall2(type, function, new[] { args[0], args[0], args[1] }, string.Empty);
             }
             case "wasm_rotr32":
             case "wasm_rotr64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.fshr.{intSuffix}", intRetType, new[] { intRetType, intRetType, intRetType });
-                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[0], args[1] }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic($"llvm.fshr.{intSuffix}", intReturnType, new[] { intReturnType, intReturnType, intReturnType });
+                return _builder.BuildCall2(type, function, new[] { args[0], args[0], args[1] }, string.Empty);
             }
             case "wasm_sqrt32":
             case "wasm_sqrt64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.sqrt.{floatSuffix}", floatRetType, new[] { floatRetType });
-                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic($"llvm.sqrt.{floatSuffix}", floatReturnType, new[] { floatReturnType });
+                return _builder.BuildCall2(type, function, new[] { args[0] }, string.Empty);
             }
             case "wasm_floor32":
             case "wasm_floor64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.floor.{floatSuffix}", floatRetType, new[] { floatRetType });
-                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic($"llvm.floor.{floatSuffix}", floatReturnType, new[] { floatReturnType });
+                return _builder.BuildCall2(type, function, new[] { args[0] }, string.Empty);
             }
             case "wasm_ceil32":
             case "wasm_ceil64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.ceil.{floatSuffix}", floatRetType, new[] { floatRetType });
-                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic($"llvm.ceil.{floatSuffix}", floatReturnType, new[] { floatReturnType });
+                return _builder.BuildCall2(type, function, new[] { args[0] }, string.Empty);
             }
             case "wasm_trunc32":
             case "wasm_trunc64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.trunc.{floatSuffix}", floatRetType, new[] { floatRetType });
-                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic($"llvm.trunc.{floatSuffix}", floatReturnType, new[] { floatReturnType });
+                return _builder.BuildCall2(type, function, new[] { args[0] }, string.Empty);
             }
             case "wasm_nearest32":
             case "wasm_nearest64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.rint.{floatSuffix}", floatRetType, new[] { floatRetType });
-                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic($"llvm.rint.{floatSuffix}", floatReturnType, new[] { floatReturnType });
+                return _builder.BuildCall2(type, function, new[] { args[0] }, string.Empty);
             }
             case "wasm_min32":
             case "wasm_min64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.minimum.{floatSuffix}", floatRetType, new[] { floatRetType, floatRetType });
-                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[1] }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic($"llvm.minimum.{floatSuffix}", floatReturnType, new[] { floatReturnType, floatReturnType });
+                return _builder.BuildCall2(type, function, new[] { args[0], args[1] }, string.Empty);
             }
             case "wasm_max32":
             case "wasm_max64":
             {
-                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.maximum.{floatSuffix}", floatRetType, new[] { floatRetType, floatRetType });
-                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[1] }, string.Empty);
+                var (function, type) = GetOrCreateIntrinsic($"llvm.maximum.{floatSuffix}", floatReturnType, new[] { floatReturnType, floatReturnType });
+                return _builder.BuildCall2(type, function, new[] { args[0], args[1] }, string.Empty);
             }
             default:
                 Console.WriteLine($"Error: Unknown wasm intrinsic '{callee.Name}' ({BuildSettings.FileName(instruction.Source.FileIndex)}:{instruction.Source.Line}:{instruction.Source.Column})");
