@@ -61,6 +61,24 @@ public static class Linker
         string linkerArguments;
 
         // 4. Run the linker or archiver
+        if (target.OutputType == OutputType.WasmLibrary)
+        {
+            #if _LINUX
+            linkerExecutable = "wasm-ld";
+            #elif _WINDOWS
+            linkerExecutable = "wasm-ld.exe";
+            #endif
+
+            outputFile = Path.Combine(outputDirectory, $"{target.Name}.wasm");
+            var libraryDirectories = string.Join(' ', target.LibraryDirectories.Select(d => $"-L\"{d}\""));
+            var dependencies = string.Join(' ', target.Libraries.Select(lib => GetLibraryName(lib, "a")));
+            var archFlag = target.OutputArchitecture == OutputArchitecture.Wasm64 ? "-mwasm64 " : string.Empty;
+            linkerArguments = $"{archFlag}--no-entry --allow-undefined -o \"{outputFile}\" {objectFilesArg} {libraryDirectories} {dependencies}";
+
+            Console.WriteLine($"Linking: {linkerExecutable} {linkerArguments}\n");
+        }
+        else
+        {
         #if _LINUX
         if (target.OutputType == OutputType.StaticLibrary)
         {
@@ -140,6 +158,7 @@ public static class Linker
             Console.WriteLine($"Linking: lld-link.exe {linkerArguments}\n");
         }
         #endif
+        }
 
         var buildProcess = new Process
         {
@@ -158,7 +177,8 @@ public static class Linker
         if (buildProcess.ExitCode != 0)
         {
             var action = target.OutputType == OutputType.StaticLibrary ? "archive static library" :
-                target.OutputType == OutputType.SharedLibrary ? "link shared library" : "link executable";
+                target.OutputType == OutputType.SharedLibrary ? "link shared library" :
+                target.OutputType == OutputType.WasmLibrary ? "link wasm library" : "link executable";
             Console.WriteLine($"Unable to {action}, please see output");
             Environment.Exit(ErrorCodes.LinkError);
         }

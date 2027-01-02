@@ -96,6 +96,8 @@ public sealed unsafe class LLVMBackend
     private LLVMTypeRef _memsetType;
     private LLVMValueRef _memset;
     private LLVMValueRef _typeTable;
+    private Dictionary<string, (LLVMValueRef Function, LLVMTypeRef Type)> _intrinsics;
+    private LLVMValueRef _wasmHeapBase;
 
     private LLVMBackend(BuildTarget buildTarget, LLVMTargetRef llvmTarget, string llvmTargetTriple, int cguIndex, bool multiCgu, List<FunctionIR> ownedFunctions, bool[] hasTypeInfo, Dictionary<int, int> typeIndexMap, string baseFileName)
     {
@@ -149,6 +151,8 @@ public sealed unsafe class LLVMBackend
 
         return objectFiles;
     }
+
+    private static bool IsWasm(BuildTarget target) => target.OutputArchitecture == OutputArchitecture.Wasm64;
 
     private static bool IsTargetExported(BuildTarget target, IFunction function)
     {
@@ -293,7 +297,7 @@ public sealed unsafe class LLVMBackend
                 {
                     if (functionAst.Library == null)
                     {
-                        if (functionAst.ExternLib != null)
+                        if (functionAst.ExternLib != null && !IsWasm(target))
                         {
                             target.LibraryNames.Add(functionAst.ExternLib);
                         }
@@ -408,6 +412,7 @@ public sealed unsafe class LLVMBackend
         _functions = new LLVMValueRef[Program.Functions.Count];
         _fileNames = new LLVMValueRef[BuildSettings.Files.Count];
         _strings = new();
+        _intrinsics = new();
         _globals = new LLVMValueRef[Program.GlobalVariables.Count];
 
         _stringType = CreateStruct("string");
@@ -582,14 +587,22 @@ public sealed unsafe class LLVMBackend
             _debugFiles = BuildSettings.Files.Select(file => _debugBuilder.CreateFile(Path.GetFileName(file), Path.GetDirectoryName(file))).ToList();
             _debugCompilationUnit = _debugBuilder.CreateCompileUnit(LLVMDWARFSourceLanguage.LLVMDWARFSourceLanguageC, _debugFiles[0], "ol", 0, string.Empty, 0, string.Empty, LLVMDWARFEmissionKind.LLVMDWARFEmissionFull, 0, 0, 0, string.Empty, string.Empty);
 
-            #if _LINUX
-            AddModuleFlag("Dwarf Version", 4);
-            #elif _WINDOWS
-            AddModuleFlag("CodeView", 1);
-            AddModuleFlag("uwtable", 1);
-            #endif
-            AddModuleFlag("Debug Info Version", LLVM.DebugMetadataVersion());
-            AddModuleFlag(_buildTarget.OutputType == OutputType.Executable ? "PIE Level" : "PIC Level", 2);
+            if (IsWasm(_buildTarget))
+            {
+                AddModuleFlag("Dwarf Version", 4);
+                AddModuleFlag("Debug Info Version", LLVM.DebugMetadataVersion());
+            }
+            else
+            {
+                #if _LINUX
+                AddModuleFlag("Dwarf Version", 4);
+                #elif _WINDOWS
+                AddModuleFlag("CodeView", 1);
+                AddModuleFlag("uwtable", 1);
+                #endif
+                AddModuleFlag("Debug Info Version", LLVM.DebugMetadataVersion());
+                AddModuleFlag(_buildTarget.OutputType == OutputType.Executable ? "PIE Level" : "PIC Level", 2);
+            }
 
             _debugTypes = new LLVMMetadataRef[TypeTable.Count];
             _debugFunctions = new LLVMMetadataRef[Program.Functions.Count];
@@ -1264,12 +1277,22 @@ public sealed unsafe class LLVMBackend
 
         LLVM.AddAttributeAtIndex(functionPointer, LLVMAttributeIndex.LLVMAttributeFunctionIndex, _framePointerAttribute);
 
+        if (function.Instructions == null && IsWasm(_buildTarget) && function.Source is FunctionAst externFunc && externFunc.ExternLib != null)
+        {
+            AddStringAttribute(functionPointer, "wasm-import-module", externFunc.ExternLib);
+            AddStringAttribute(functionPointer, "wasm-import-name", externFunc.Name);
+        }
+
         if (function.Instructions != null && _buildTarget.OutputType != OutputType.Executable)
         {
             if (IsTargetExported(_buildTarget, function.Source))
             {
+                if (isOwned && IsWasm(_buildTarget))
+                {
+                    AddStringAttribute(functionPointer, "wasm-export-name", name);
+                }
                 #if _WINDOWS
-                if (isOwned && _buildTarget.OutputType == OutputType.SharedLibrary)
+                else if (isOwned && _buildTarget.OutputType == OutputType.SharedLibrary)
                 {
                     LLVM.SetDLLStorageClass(functionPointer, LLVMDLLStorageClass.LLVMDLLExportStorageClass);
                 }
@@ -1501,6 +1524,13 @@ public sealed unsafe class LLVMBackend
                     }
                     case InstructionType.Call:
                     {
+                        var callee = Program.Functions[instruction.Index];
+                        if ((callee.Source.Flags & FunctionFlags.Wasm) != 0)
+                        {
+                            values[instruction.ValueIndex] = BuildWasmIntrinsic(callee.Source, instruction, values, allocations, functionPointer);
+                            break;
+                        }
+
                         var callFunction = GetOrCreateFunctionDefinition(instruction.Index);
                         var callFunctionType = _functionTypes[instruction.Index];
                         Span<LLVMValueRef> arguments = stackalloc LLVMValueRef[instruction.Value1.Values.Length];
@@ -1526,6 +1556,12 @@ public sealed unsafe class LLVMBackend
                     }
                     case InstructionType.SystemCall:
                     {
+                        if (IsWasm(_buildTarget))
+                        {
+                            Console.WriteLine($"Error: System calls are not supported for WebAssembly target ({BuildSettings.FileName(instruction.Source.FileIndex)}:{instruction.Source.Line}:{instruction.Source.Column})");
+                            Environment.Exit(ErrorCodes.BuildError);
+                        }
+
                         Span<LLVMValueRef> arguments = stackalloc LLVMValueRef[instruction.Value1.Values.Length];
                         for (var i = 0; i < arguments.Length; i++)
                         {
@@ -1570,6 +1606,12 @@ public sealed unsafe class LLVMBackend
                     }
                     case InstructionType.InlineAssembly:
                     {
+                        if (IsWasm(_buildTarget))
+                        {
+                            Console.WriteLine($"Error: Inline assembly is not supported for WebAssembly target ({BuildSettings.FileName(instruction.Source.FileIndex)}:{instruction.Source.Line}:{instruction.Source.Column})");
+                            Environment.Exit(ErrorCodes.BuildError);
+                        }
+
                         var assembly = (AssemblyAst)instruction.Source;
 
                         var i = 0;
@@ -2542,7 +2584,7 @@ public sealed unsafe class LLVMBackend
         #if _LINUX
         var objectFile = $"{baseFileName}.o";
         #elif _WINDOWS
-        var objectFile = $"{baseFileName}.obj";
+        var objectFile = IsWasm(_buildTarget) ? $"{baseFileName}.o" : $"{baseFileName}.obj";
         #endif
 
         if (!targetMachine.TryEmitToFile(_module, objectFile, LLVMCodeGenFileType.LLVMObjectFile, out var errorMessage))
@@ -2572,24 +2614,31 @@ public sealed unsafe class LLVMBackend
         // Use current architecture of machine if not specified
         if (target.OutputArchitecture == OutputArchitecture.None)
         {
-            switch (RuntimeInformation.ProcessArchitecture)
+            if (target.OutputType == OutputType.WasmLibrary)
             {
-                case Architecture.X64:
-                    target.OutputArchitecture = OutputArchitecture.X64;
-                    break;
-                case Architecture.Arm64:
-                    target.OutputArchitecture = OutputArchitecture.Arm64;
-                    break;
-                default:
-                    Console.WriteLine($"Unsupported output architecture {RuntimeInformation.ProcessArchitecture}");
-                    Environment.Exit(ErrorCodes.BuildError);
-                    break;
+                target.OutputArchitecture = OutputArchitecture.Wasm64;
+            }
+            else
+            {
+                switch (RuntimeInformation.ProcessArchitecture)
+                {
+                    case Architecture.X64:
+                        target.OutputArchitecture = OutputArchitecture.X64;
+                        break;
+                    case Architecture.Arm64:
+                        target.OutputArchitecture = OutputArchitecture.Arm64;
+                        break;
+                    default:
+                        Console.WriteLine($"Unsupported output architecture {RuntimeInformation.ProcessArchitecture}");
+                        Environment.Exit(ErrorCodes.BuildError);
+                        break;
+                }
             }
         }
 
         lock (_targetLock)
         {
-            if (target.OutputAssembly && !_asmSyntaxConfigured)
+            if (target.OutputAssembly && !_asmSyntaxConfigured && target.OutputArchitecture == OutputArchitecture.X64)
             {
                 _asmSyntaxConfigured = true;
                 using var test = new MarshaledString("test");
@@ -2620,6 +2669,11 @@ public sealed unsafe class LLVMBackend
                     targetName = "aarch64";
                     arch = "aarch64";
                     break;
+                case OutputArchitecture.Wasm64:
+                    InitializeWebAssemblyLLVM();
+                    targetName = "wasm64";
+                    arch = "wasm64";
+                    break;
                 default:
                     Console.WriteLine("Unsupported output architecture");
                     Environment.Exit(ErrorCodes.BuildError);
@@ -2633,11 +2687,19 @@ public sealed unsafe class LLVMBackend
                 Environment.Exit(ErrorCodes.BuildError);
             }
 
-            #if _LINUX
-            var targetTriple = $"{arch}-pc-linux-gnu";
-            #elif _WINDOWS
-            var targetTriple = $"{arch}-pc-windows-msvc";
-            #endif
+            string targetTriple;
+            if (IsWasm(target))
+            {
+                targetTriple = $"{arch}-unknown-unknown";
+            }
+            else
+            {
+                #if _LINUX
+                targetTriple = $"{arch}-pc-linux-gnu";
+                #elif _WINDOWS
+                targetTriple = $"{arch}-pc-windows-msvc";
+                #endif
+            }
 
             var entry = (llvmTarget, targetTriple);
             _targets[target.OutputArchitecture] = entry;
@@ -2645,11 +2707,181 @@ public sealed unsafe class LLVMBackend
         }
     }
 
+    private (LLVMValueRef Function, LLVMTypeRef Type) GetOrCreateIntrinsic(string name, LLVMTypeRef returnType, ReadOnlySpan<LLVMTypeRef> paramTypes)
+    {
+        if (!_intrinsics.TryGetValue(name, out var entry))
+        {
+            var funcType = LLVMTypeRef.CreateFunction(returnType, paramTypes, false);
+            var func = _module.AddFunction(name, funcType);
+            entry = (func, funcType);
+            _intrinsics[name] = entry;
+        }
+        return entry;
+    }
+
+    private LLVMValueRef BuildWasmIntrinsic(IFunction callee, in Instruction instruction, Span<LLVMValueRef> values, Span<LLVMValueRef> allocations, LLVMValueRef functionPointer)
+    {
+        if (!IsWasm(_buildTarget))
+        {
+            Console.WriteLine($"Error: Wasm intrinsic '{callee.Name}' cannot be used on non-WebAssembly target ({BuildSettings.FileName(instruction.Source.FileIndex)}:{instruction.Source.Line}:{instruction.Source.Column})");
+            Environment.Exit(ErrorCodes.BuildError);
+        }
+
+        var argValues = instruction.Value1.Values;
+        Span<LLVMValueRef> args = stackalloc LLVMValueRef[argValues.Length];
+        for (var i = 0; i < argValues.Length; i++)
+        {
+            args[i] = GetValue(argValues[i], values, allocations, functionPointer);
+        }
+
+        var is64BitReturn = callee.ReturnType.Size == 8;
+        var intRetType = is64BitReturn ? _int64Type : _int32Type;
+        var intSuffix = is64BitReturn ? "i64" : "i32";
+        var floatRetType = is64BitReturn ? _doubleType : _floatType;
+        var floatSuffix = is64BitReturn ? "f64" : "f32";
+
+        switch (callee.Name)
+        {
+            case "wasm_memory_size":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic("llvm.wasm.memory.size.i64", _int64Type, new[] { _int32Type });
+                return _builder.BuildCall2(fnType, fn, new[] { _zeroInt }, string.Empty);
+            }
+            case "wasm_memory_grow":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic("llvm.wasm.memory.grow.i64", _int64Type, new[] { _int32Type, _int64Type });
+                return _builder.BuildCall2(fnType, fn, new[] { _zeroInt, args[0] }, string.Empty);
+            }
+            case "wasm_heap_base":
+            {
+                if (_wasmHeapBase.Handle == IntPtr.Zero)
+                {
+                    _wasmHeapBase = _module.AddGlobal(_int8Type, "__heap_base");
+                }
+                return _wasmHeapBase;
+            }
+            case "wasm_memory_copy":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic("llvm.memmove.p0.p0.i64", _voidType, new[] { _pointerType, _pointerType, _int64Type, _int1Type });
+                var volatileFlag = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
+                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[1], args[2], volatileFlag }, string.Empty);
+            }
+            case "wasm_memory_fill":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic("llvm.memset.p0.i64", _voidType, new[] { _pointerType, _int8Type, _int64Type, _int1Type });
+                var volatileFlag = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
+                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[1], args[2], volatileFlag }, string.Empty);
+            }
+            case "wasm_trap":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic("llvm.trap", _voidType, ReadOnlySpan<LLVMTypeRef>.Empty);
+                return _builder.BuildCall2(fnType, fn, Array.Empty<LLVMValueRef>(), string.Empty);
+            }
+            case "wasm_clz32":
+            case "wasm_clz64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.ctlz.{intSuffix}", intRetType, new[] { intRetType, _int1Type });
+                var isZeroPoison = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
+                return _builder.BuildCall2(fnType, fn, new[] { args[0], isZeroPoison }, string.Empty);
+            }
+            case "wasm_ctz32":
+            case "wasm_ctz64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.cttz.{intSuffix}", intRetType, new[] { intRetType, _int1Type });
+                var isZeroPoison = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
+                return _builder.BuildCall2(fnType, fn, new[] { args[0], isZeroPoison }, string.Empty);
+            }
+            case "wasm_popcnt32":
+            case "wasm_popcnt64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.ctpop.{intSuffix}", intRetType, new[] { intRetType });
+                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+            }
+            case "wasm_rotl32":
+            case "wasm_rotl64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.fshl.{intSuffix}", intRetType, new[] { intRetType, intRetType, intRetType });
+                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[0], args[1] }, string.Empty);
+            }
+            case "wasm_rotr32":
+            case "wasm_rotr64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.fshr.{intSuffix}", intRetType, new[] { intRetType, intRetType, intRetType });
+                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[0], args[1] }, string.Empty);
+            }
+            case "wasm_sqrt32":
+            case "wasm_sqrt64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.sqrt.{floatSuffix}", floatRetType, new[] { floatRetType });
+                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+            }
+            case "wasm_floor32":
+            case "wasm_floor64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.floor.{floatSuffix}", floatRetType, new[] { floatRetType });
+                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+            }
+            case "wasm_ceil32":
+            case "wasm_ceil64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.ceil.{floatSuffix}", floatRetType, new[] { floatRetType });
+                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+            }
+            case "wasm_trunc32":
+            case "wasm_trunc64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.trunc.{floatSuffix}", floatRetType, new[] { floatRetType });
+                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+            }
+            case "wasm_nearest32":
+            case "wasm_nearest64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.rint.{floatSuffix}", floatRetType, new[] { floatRetType });
+                return _builder.BuildCall2(fnType, fn, new[] { args[0] }, string.Empty);
+            }
+            case "wasm_min32":
+            case "wasm_min64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.minimum.{floatSuffix}", floatRetType, new[] { floatRetType, floatRetType });
+                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[1] }, string.Empty);
+            }
+            case "wasm_max32":
+            case "wasm_max64":
+            {
+                var (fn, fnType) = GetOrCreateIntrinsic($"llvm.maximum.{floatSuffix}", floatRetType, new[] { floatRetType, floatRetType });
+                return _builder.BuildCall2(fnType, fn, new[] { args[0], args[1] }, string.Empty);
+            }
+            default:
+                Console.WriteLine($"Error: Unknown wasm intrinsic '{callee.Name}' ({BuildSettings.FileName(instruction.Source.FileIndex)}:{instruction.Source.Line}:{instruction.Source.Column})");
+                Environment.Exit(ErrorCodes.BuildError);
+                return default;
+        }
+    }
+
+    private void AddStringAttribute(LLVMValueRef function, string key, string value)
+    {
+        using var keyStr = new MarshaledString(key);
+        using var valStr = new MarshaledString(value);
+        var attr = LLVM.CreateStringAttribute(_context, keyStr.Value, (uint)keyStr.Length, valStr.Value, (uint)valStr.Length);
+        LLVM.AddAttributeAtIndex(function, LLVMAttributeIndex.LLVMAttributeFunctionIndex, attr);
+    }
+
     private LLVMTargetMachineRef CreateTargetMachine()
     {
         _module.Target = _llvmTargetTriple;
-        var relocMode = _buildTarget.OutputType == OutputType.Executable ? LLVMRelocMode.LLVMRelocDefault : LLVMRelocMode.LLVMRelocPIC;
-        return _llvmTarget.CreateTargetMachine(_llvmTargetTriple, "generic", string.Empty, _buildTarget.Release ? LLVMCodeGenOptLevel.LLVMCodeGenLevelAggressive : LLVMCodeGenOptLevel.LLVMCodeGenLevelNone, relocMode, LLVMCodeModel.LLVMCodeModelDefault);
+        var isWasm = IsWasm(_buildTarget);
+        var relocMode = isWasm || _buildTarget.OutputType == OutputType.Executable ? LLVMRelocMode.LLVMRelocDefault : LLVMRelocMode.LLVMRelocPIC;
+        var features = isWasm ? "+bulk-memory,+mutable-globals,+simd128" : string.Empty;
+        return _llvmTarget.CreateTargetMachine(_llvmTargetTriple, "generic", features, _buildTarget.Release ? LLVMCodeGenOptLevel.LLVMCodeGenLevelAggressive : LLVMCodeGenOptLevel.LLVMCodeGenLevelNone, relocMode, LLVMCodeModel.LLVMCodeModelDefault);
+    }
+
+    private static void InitializeWebAssemblyLLVM()
+    {
+        LLVM.InitializeWebAssemblyTargetInfo();
+        LLVM.InitializeWebAssemblyTarget();
+        LLVM.InitializeWebAssemblyTargetMC();
+        LLVM.InitializeWebAssemblyAsmParser();
+        LLVM.InitializeWebAssemblyAsmPrinter();
     }
 
     private static void InitializeX86LLVM()

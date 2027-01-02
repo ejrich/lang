@@ -26,6 +26,7 @@ enum OutputType : u8 {
     Executable;
     SharedLibrary;
     StaticLibrary;
+    WasmLibrary;
     None;
 }
 
@@ -61,6 +62,7 @@ enum OutputArchitecture : u8 {
     None;
     X64;
     Arm64;
+    Wasm64;
 }
 
 set_output_architecture(OutputArchitecture arch, BuildTarget target = BuildTarget.Default) #compiler
@@ -160,6 +162,7 @@ enum FunctionFlags {
     Varargs  = 0x8;
     Inline   = 0x4000;
     Export   = 0x8000;
+    Wasm     = 0x10000;
 }
 
 struct EnumAst : CompilerAst {

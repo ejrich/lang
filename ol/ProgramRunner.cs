@@ -1910,6 +1910,12 @@ public static unsafe class ProgramRunner
             return MakeCallToFunctionPointer(functionPointer, functionAst.ReturnType, arguments, registers, stackPointer, allocations, functionArgs);
         }
 
+        if ((callingFunction.Source.Flags & FunctionFlags.Wasm) != 0)
+        {
+            ErrorReporter.Report($"Wasm intrinsic '{callingFunction.Source.Name}' cannot be called at compile time", fileIndex, line, column);
+            Environment.Exit(ErrorCodes.CompilationError);
+        }
+
         if ((callingFunction.Source.Flags & FunctionFlags.Compiler) != 0)
         {
             Span<Register> args = stackalloc Register[arguments.Length];

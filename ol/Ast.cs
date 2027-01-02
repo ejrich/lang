@@ -60,7 +60,8 @@ public enum FunctionFlags
     PassCallLocation = 0x2000,
     Inline = 0x4000,
     Export = 0x8000,
-    PublicFlagsMask = 0xC00F
+    Wasm = 0x10000,
+    PublicFlagsMask = 0x1C00F
 }
 
 public interface IValues : IAst

@@ -739,6 +739,9 @@ public static class Parser
                 case "compiler":
                     function.Flags |= FunctionFlags.Compiler;
                     return function;
+                case "wasm":
+                    function.Flags |= FunctionFlags.Wasm;
+                    return function;
                 case "syscall":
                     function.Flags |= FunctionFlags.Syscall;
                     const string syscallError = "Syscall function definition should be followed by the number for the system call";

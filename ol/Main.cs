@@ -176,6 +176,7 @@ public enum OutputType : byte
     Executable,
     SharedLibrary,
     StaticLibrary,
+    WasmLibrary,
     None
 }
 
@@ -196,7 +197,8 @@ public enum OutputArchitecture : byte
 {
     None,
     X64,
-    Arm64
+    Arm64,
+    Wasm64
 }
 
 [StructLayout(LayoutKind.Explicit, Size=12)]

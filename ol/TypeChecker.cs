@@ -466,7 +466,7 @@ public static class TypeChecker
                             pendingBodies.Add(function);
                         }
                     }
-                    else if (function.Generics.Count == 0 && (function.Flags & (FunctionFlags.Extern | FunctionFlags.Compiler | FunctionFlags.Syscall)) == 0)
+                    else if (function.Generics.Count == 0 && (function.Flags & (FunctionFlags.Extern | FunctionFlags.Compiler | FunctionFlags.Syscall | FunctionFlags.Wasm)) == 0)
                     {
                         pendingBodies.Add(function);
                     }
@@ -1898,6 +1898,10 @@ public static class TypeChecker
             {
                 ErrorReporter.Report("System calls are already inlined, remove #inline directive", function);
             }
+            else if ((function.Flags & FunctionFlags.Wasm) != 0)
+            {
+                ErrorReporter.Report("Wasm intrinsics are already inlined, remove #inline directive", function);
+            }
         }
 
         if ((function.Flags & FunctionFlags.Export) != 0)
@@ -1921,6 +1925,10 @@ public static class TypeChecker
             else if ((function.Flags & FunctionFlags.Syscall) != 0)
             {
                 ErrorReporter.Report("Syscall functions cannot be exported, remove #export directive from function definition", function);
+            }
+            else if ((function.Flags & FunctionFlags.Wasm) != 0)
+            {
+                ErrorReporter.Report("Wasm intrinsics cannot be exported, remove #export directive from function definition", function);
             }
             else if ((function.Flags & FunctionFlags.Inline) != 0)
             {
@@ -1955,7 +1963,7 @@ public static class TypeChecker
                 Messages.Submit(MessageType.TypeCheckSuccessful, function);
                 function.Flags |= FunctionFlags.Verified;
             }
-            else if ((function.Flags & (FunctionFlags.Compiler | FunctionFlags.Syscall)) != 0)
+            else if ((function.Flags & (FunctionFlags.Compiler | FunctionFlags.Syscall | FunctionFlags.Wasm)) != 0)
             {
                 Messages.Submit(MessageType.TypeCheckSuccessful, function);
                 function.Flags |= FunctionFlags.Verified;
