@@ -291,6 +291,8 @@ public static class ProgramIRBuilder
                 return $"Type {value.ValueIndex}";
             case InstructionValueType.TypeInfo:
                 return $"TypeInfo* {value.ValueIndex}";
+            case InstructionValueType.SizeOf:
+                return $"size_of({TypeTable.Types[value.ValueIndex].Name})";
             case InstructionValueType.Function:
                 var callingFunction = Program.Functions[value.ValueIndex];
                 return $"@{callingFunction.Source.Name}";
@@ -2219,7 +2221,7 @@ public static class ProgramIRBuilder
                 }
                 break;
             case CallAst call:
-                return call.Name == "type_of" ? GetTypeInfo(call.TypeInfo) : GetConstantInteger(call.TypeInfo.Size);
+                return call.Name == "type_of" ? GetTypeInfo(call.TypeInfo) : GetSizeOf(call.TypeInfo);
             case TypeDefinition typeDef:
                 return GetTypeIndex(typeDef.TypeIndex);
             case ExpressionAst expression:
@@ -2719,7 +2721,7 @@ public static class ProgramIRBuilder
     {
         if (call.TypeInfo != null)
         {
-            return call.Name == "type_of" ? GetTypeInfo(call.TypeInfo) : GetConstantInteger(call.TypeInfo.Size);
+            return call.Name == "type_of" ? GetTypeInfo(call.TypeInfo) : GetSizeOf(call.TypeInfo);
         }
 
         if (call.Function == null)
@@ -2988,6 +2990,11 @@ public static class ProgramIRBuilder
     {
         type.Used = true;
         return new InstructionValue {ValueType = InstructionValueType.TypeInfo, ValueIndex = type.TypeIndex, Type = TypeTable.TypeInfoPointerType};
+    }
+
+    private static InstructionValue GetSizeOf(IType type)
+    {
+        return new InstructionValue {ValueType = InstructionValueType.SizeOf, ValueIndex = type.TypeIndex, Type = TypeTable.U32Type};
     }
 
     private static InstructionValue EmitCallFunctionPointer(FunctionIR function, CallAst call, IScope scope, InstructionValue functionPointer = null)
@@ -3641,7 +3648,7 @@ public static class ProgramIRBuilder
 
     private static void EmitInitializeUnion(FunctionIR function, InstructionValue pointer, IType unionType, IScope scope)
     {
-        var store = new Instruction {Type = InstructionType.InitializeUnion, Scope = scope, Value1 = pointer, Int = (int)unionType.Size};
+        var store = new Instruction {Type = InstructionType.InitializeUnion, Scope = scope, Value1 = pointer, Int = (int)unionType.Size, LoadType = unionType};
         function.Instructions.Add(store);
     }
 

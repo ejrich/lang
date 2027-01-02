@@ -198,6 +198,7 @@ public enum OutputArchitecture : byte
     None,
     X64,
     Arm64,
+    Wasm32,
     Wasm64
 }
 

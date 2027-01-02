@@ -177,6 +177,9 @@ public static unsafe class ProgramRunner
             case InstructionValueType.TypeIndex:
                 *(int*)pointer = value.ValueIndex;
                 break;
+            case InstructionValueType.SizeOf:
+                *(uint*)pointer = TypeTable.Types[value.ValueIndex].Size;
+                break;
             case InstructionValueType.ConstantStruct:
                 var structDef = (StructAst)value.Type;
                 for (var i = 0; i < value.Values.Length; i++)
@@ -1836,6 +1839,8 @@ public static unsafe class ProgramRunner
             case InstructionValueType.TypeInfo:
                 var typeInfoPointer = TypeTable.GetTypeInfo(value.ValueIndex);
                 return new Register {Pointer = typeInfoPointer};
+            case InstructionValueType.SizeOf:
+                return new Register {Integer = (int)TypeTable.Types[value.ValueIndex].Size};
             case InstructionValueType.Function:
                 var functionDef = Program.Functions[value.ValueIndex];
                 return new Register {Pointer = CreateFunctionPointer(functionDef)};

@@ -1157,6 +1157,10 @@ internal static unsafe class ProgramJit
                 il.Emit(OpCodes.Ldc_I8, TypeTable.GetTypeInfo(value.ValueIndex).ToInt64());
                 break;
 
+            case InstructionValueType.SizeOf:
+                il.Emit(OpCodes.Ldc_I8, (long)TypeTable.Types[value.ValueIndex].Size);
+                break;
+
             case InstructionValueType.Function:
                 il.Emit(OpCodes.Ldc_I8, ProgramRunner.CreateFunctionPointer(Program.Functions[value.ValueIndex]).ToInt64());
                 break;

@@ -4913,7 +4913,7 @@ public static class TypeChecker
                             case TypeKind.Enum:
                             case null:
                                 break;
-                            case TypeKind.Pointer when cast.TargetType.TypeKind == TypeKind.Integer && cast.TargetType.Size == 8:
+                            case TypeKind.Pointer when cast.TargetType.TypeKind == TypeKind.Integer && cast.TargetType.Size is 4 or 8:
                                 break;
                             default:
                                 ErrorReporter.Report($"Unable to cast type '{valueType.Name}' to '{PrintTypeDefinition(cast.TargetTypeDefinition)}'", cast.Value);
@@ -4921,7 +4921,7 @@ public static class TypeChecker
                         }
                         break;
                     case TypeKind.Pointer:
-                        if (valueType != null && valueType.TypeKind != TypeKind.Pointer && valueType != TypeTable.U64Type)
+                        if (valueType != null && valueType.TypeKind != TypeKind.Pointer && valueType != TypeTable.U64Type && valueType != TypeTable.U32Type)
                         {
                             ErrorReporter.Report($"Unable to cast type '{valueType.Name}' to '{PrintTypeDefinition(cast.TargetTypeDefinition)}'", cast.Value);
                         }

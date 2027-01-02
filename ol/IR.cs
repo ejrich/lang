@@ -218,6 +218,7 @@ public enum InstructionValueType
     Type,
     TypeIndex,
     TypeInfo,
+    SizeOf,
     Function,
     BasicBlock,
     CallArguments,

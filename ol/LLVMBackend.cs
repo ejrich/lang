@@ -98,6 +98,11 @@ public sealed unsafe class LLVMBackend
     private LLVMValueRef _typeTable;
     private Dictionary<string, (LLVMValueRef Function, LLVMTypeRef Type)> _intrinsics;
     private LLVMValueRef _wasmHeapBase;
+    private uint _pointerSize;
+    private uint[] _targetSizes;
+    private uint[] _targetAlignments;
+    private bool[] _targetLayoutComputed;
+    private Dictionary<int, uint[]> _targetStructOffsets;
 
     private LLVMBackend(BuildTarget buildTarget, LLVMTargetRef llvmTarget, string llvmTargetTriple, int cguIndex, bool multiCgu, List<FunctionIR> ownedFunctions, bool[] hasTypeInfo, Dictionary<int, int> typeIndexMap, string baseFileName)
     {
@@ -152,7 +157,7 @@ public sealed unsafe class LLVMBackend
         return objectFiles;
     }
 
-    private static bool IsWasm(BuildTarget target) => target.OutputArchitecture == OutputArchitecture.Wasm64;
+    private static bool IsWasm(BuildTarget target) => target.OutputArchitecture is OutputArchitecture.Wasm32 or OutputArchitecture.Wasm64;
 
     private static bool IsTargetExported(BuildTarget target, IFunction function)
     {
@@ -402,6 +407,14 @@ public sealed unsafe class LLVMBackend
     private string BuildUnit()
     {
         // 1. Initialize the LLVM module and builder
+        _pointerSize = _buildTarget.OutputArchitecture == OutputArchitecture.Wasm32 ? 4u : 8u;
+        if (_pointerSize != 8)
+        {
+            _targetSizes = new uint[TypeTable.Count];
+            _targetAlignments = new uint[TypeTable.Count];
+            _targetLayoutComputed = new bool[TypeTable.Count];
+            _targetStructOffsets = new Dictionary<int, uint[]>();
+        }
         InitLLVM();
 
         // 2. Declare types
@@ -616,6 +629,109 @@ public sealed unsafe class LLVMBackend
         LLVM.AddModuleFlag(_module, LLVMModuleFlagBehavior.LLVMModuleFlagBehaviorWarning, name.Value, (UIntPtr)name.Length, value);
     }
 
+    private uint GetTargetSize(IType type)
+    {
+        if (type == null) return 0;
+        if (_pointerSize == 8) return type.Size;
+        GetTargetLayout(type, out var size, out _);
+        return size;
+    }
+
+    private uint GetTargetFieldOffset(StructAst structAst, int fieldIndex)
+    {
+        if (_pointerSize == 8) return structAst.Fields[fieldIndex].Offset;
+        GetTargetLayout(structAst, out _, out _);
+        return _targetStructOffsets[structAst.TypeIndex][fieldIndex];
+    }
+
+    private void GetTargetLayout(IType type, out uint size, out uint alignment)
+    {
+        if (_targetLayoutComputed[type.TypeIndex])
+        {
+            size = _targetSizes[type.TypeIndex];
+            alignment = _targetAlignments[type.TypeIndex];
+            return;
+        }
+
+        switch (type)
+        {
+            case PointerType:
+            case InterfaceAst:
+                size = _pointerSize;
+                alignment = _pointerSize;
+                break;
+            case StructAst structAst:
+            {
+                var offsets = new uint[structAst.Fields.Count];
+                uint currentSize = 0;
+                uint maxAlign = 0;
+                for (var i = 0; i < structAst.Fields.Count; i++)
+                {
+                    GetTargetLayout(structAst.Fields[i].Type, out var fieldSize, out var fieldAlign);
+                    if (fieldAlign > 0)
+                    {
+                        if (fieldAlign > maxAlign) maxAlign = fieldAlign;
+                        currentSize = (currentSize + fieldAlign - 1) & ~(fieldAlign - 1);
+                    }
+                    offsets[i] = currentSize;
+                    currentSize += fieldSize;
+                }
+                if (currentSize > 0 && maxAlign > 0)
+                {
+                    currentSize = (currentSize + maxAlign - 1) & ~(maxAlign - 1);
+                }
+                _targetStructOffsets[structAst.TypeIndex] = offsets;
+                size = currentSize;
+                alignment = maxAlign;
+                break;
+            }
+            case UnionAst union:
+            {
+                uint maxSize = 0;
+                uint maxAlign = 0;
+                for (var i = 0; i < union.Fields.Count; i++)
+                {
+                    GetTargetLayout(union.Fields[i].Type, out var fieldSize, out var fieldAlign);
+                    if (fieldAlign > maxAlign) maxAlign = fieldAlign;
+                    if (fieldSize > maxSize) maxSize = fieldSize;
+                }
+                if (maxSize > 0 && maxAlign > 0)
+                {
+                    maxSize = (maxSize + maxAlign - 1) & ~(maxAlign - 1);
+                }
+                size = maxSize;
+                alignment = maxAlign;
+                break;
+            }
+            case ArrayType arrayType:
+            {
+                GetTargetLayout(arrayType.ElementType, out var elemSize, out var elemAlign);
+                size = elemSize * arrayType.Length;
+                alignment = elemAlign;
+                break;
+            }
+            case CompoundType compoundType:
+            {
+                uint totalSize = 0;
+                for (var i = 0; i < compoundType.Types.Length; i++)
+                {
+                    totalSize += GetTargetSize(compoundType.Types[i]);
+                }
+                size = totalSize;
+                alignment = 1;
+                break;
+            }
+            default:
+                size = type.Size;
+                alignment = type.Alignment;
+                break;
+        }
+
+        _targetSizes[type.TypeIndex] = size;
+        _targetAlignments[type.TypeIndex] = alignment;
+        _targetLayoutComputed[type.TypeIndex] = true;
+    }
+
     private LLVMTypeRef CreateStruct(string typeName)
     {
         return GetLLVMType(TypeChecker.GlobalScope.Types[typeName]);
@@ -669,7 +785,7 @@ public sealed unsafe class LLVMBackend
             case UnionAst union:
             {
                 var unionStruct = _types[union.TypeIndex] = _context.CreateNamedStruct(union.Name);
-                Span<LLVMTypeRef> fields = stackalloc[] { LLVMTypeRef.CreateArray(_int8Type, union.Size) };
+                Span<LLVMTypeRef> fields = stackalloc[] { LLVMTypeRef.CreateArray(_int8Type, GetTargetSize(union)) };
                 unionStruct.StructSetBody(fields, false);
                 return unionStruct;
             }
@@ -733,7 +849,7 @@ public sealed unsafe class LLVMBackend
             case PointerType pointerType:
                 var typeName = GetString(pointerType.Name);
                 var typeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Pointer, 0);
-                var typeSize = LLVM.ConstInt(_int32Type, 8, 0);
+                var typeSize = LLVM.ConstInt(_int32Type, _pointerSize, 0);
 
                 typeInfo = CreateTypeInfo(_pointerTypeInfoType, pointerType.TypeIndex);
 
@@ -920,7 +1036,7 @@ public sealed unsafe class LLVMBackend
     {
         var typeName = GetString(pointerType.Name);
         var typeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Pointer, 0);
-        var typeSize = LLVM.ConstInt(_int32Type, 8, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, _pointerSize, 0);
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, typeKind, typeSize, _typeInfos[pointerType.PointedType.TypeIndex]};
         CreateAndSetTypeInfo(_pointerTypeInfoType, fields, pointerType.TypeIndex);
@@ -935,7 +1051,7 @@ public sealed unsafe class LLVMBackend
     {
         var typeName = GetString(arrayType.Name);
         var typeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.CArray, 0);
-        var typeSize = LLVM.ConstInt(_int32Type, arrayType.Size, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, GetTargetSize(arrayType), 0);
         var arrayLength = LLVM.ConstInt(_int32Type, arrayType.Length, 0);
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, typeKind, typeSize, arrayLength, _typeInfos[arrayType.ElementType.TypeIndex]};
@@ -946,7 +1062,7 @@ public sealed unsafe class LLVMBackend
     {
         var type = _types[union.TypeIndex] = _context.CreateNamedStruct(union.Name);
 
-        Span<LLVMTypeRef> fields = stackalloc []{LLVMTypeRef.CreateArray(_int8Type, union.Size)};
+        Span<LLVMTypeRef> fields = stackalloc []{LLVMTypeRef.CreateArray(_int8Type, GetTargetSize(union))};
         type.StructSetBody(fields, false);
     }
 
@@ -972,7 +1088,7 @@ public sealed unsafe class LLVMBackend
         var typeName = GetString(union.Name);
 
         var typeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Union, 0);
-        var typeSize = LLVM.ConstInt(_int32Type, union.Size, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, GetTargetSize(union), 0);
         var unionFieldsArray = CreateConstantArray(_unionFieldType, _unionFieldArrayType, unionFields, "____union_fields");
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, typeKind, typeSize, unionFieldsArray};
@@ -1015,7 +1131,7 @@ public sealed unsafe class LLVMBackend
     {
         var typeName = GetString(compoundType.Name);
         var typeKind = LLVM.ConstInt(_int32Type, (uint)TypeKind.Compound, 0);
-        var typeSize = LLVM.ConstInt(_int32Type, compoundType.Size, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, GetTargetSize(compoundType), 0);
         var typeInfoArray = CreateConstantArray(_typeInfoType, _typeInfoArrayType, typeInfos, "____compound_types");
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, typeKind, typeSize, typeInfoArray};
@@ -1060,8 +1176,9 @@ public sealed unsafe class LLVMBackend
     private void DeclareInterfaceTypeInfo(InterfaceAst interfaceAst, Span<LLVMValueRef> argumentValues, LLVMValueRef returnType)
     {
         var typeName = GetString(interfaceAst.Name);
+        var typeSize = LLVM.ConstInt(_int32Type, _pointerSize, 0);
         var arguments = argumentValues.Length == 0 ? _defaultArguments : CreateConstantArray(_argumentType, _argumentArrayType, argumentValues, "____arguments");
-        Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, _interfaceTypeKind, _zeroInt, returnType, arguments};
+        Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, _interfaceTypeKind, typeSize, returnType, arguments};
 
         var typeInfoStruct = LLVMValueRef.CreateConstNamedStruct(_interfaceTypeInfoType, fields);
         LLVM.SetInitializer(_typeInfos[interfaceAst.TypeIndex], typeInfoStruct);
@@ -1097,7 +1214,7 @@ public sealed unsafe class LLVMBackend
             {
                 var field = structAst.Fields[i];
                 structFields[i] = _types[field.Type.TypeIndex];
-                typeFields[i] = GetStructFieldTypeInfo(field, _typeInfos[field.Type.TypeIndex]);
+                typeFields[i] = GetStructFieldTypeInfo(field, GetTargetFieldOffset(structAst, i), _typeInfos[field.Type.TypeIndex]);
             }
             _types[structAst.TypeIndex].StructSetBody(structFields, false);
 
@@ -1129,7 +1246,7 @@ public sealed unsafe class LLVMBackend
                 var field = structAst.Fields[i];
                 var fieldTypeInfo = CreateTypeInfoIfNotExists(field.Type);
 
-                typeFields[i] = GetStructFieldTypeInfo(field, fieldTypeInfo);
+                typeFields[i] = GetStructFieldTypeInfo(field, GetTargetFieldOffset(structAst, i), fieldTypeInfo);
             }
 
             structTypeInfoFields = CreateConstantArray(_typeFieldType, _typeFieldArrayType, typeFields, "____type_fields");
@@ -1142,10 +1259,10 @@ public sealed unsafe class LLVMBackend
         SetStructTypeInfo(structAst, structTypeInfoFields);
     }
 
-    private LLVMValueRef GetStructFieldTypeInfo(StructFieldAst field, LLVMValueRef fieldTypeInfo)
+    private LLVMValueRef GetStructFieldTypeInfo(StructFieldAst field, uint offset, LLVMValueRef fieldTypeInfo)
     {
         var fieldNameString = GetString(field.Name);
-        var fieldOffset = LLVM.ConstInt(_int32Type, field.Offset, 0);
+        var fieldOffset = LLVM.ConstInt(_int32Type, offset, 0);
         var fieldAttributes = MakeAttributes(field.Attributes, "____field_attributes");
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[] {fieldNameString, fieldOffset, fieldTypeInfo, fieldAttributes};
@@ -1156,7 +1273,7 @@ public sealed unsafe class LLVMBackend
     {
         var typeName = GetString(structAst.Name);
         var typeKind = LLVM.ConstInt(_int32Type, (uint)structAst.TypeKind, 0);
-        var typeSize = LLVM.ConstInt(_int32Type, structAst.Size, 0);
+        var typeSize = LLVM.ConstInt(_int32Type, GetTargetSize(structAst), 0);
         var attributes = MakeAttributes(structAst.Attributes, "____struct_attributes");
 
         Span<LLVMValueRef> fields = stackalloc LLVMValueRef[]{typeName, typeKind, typeSize, structTypeInfoFields, attributes};
@@ -1496,7 +1613,8 @@ public sealed unsafe class LLVMBackend
 
                         var pointer = GetValue(instruction.Value1, values, allocations, functionPointer);
                         var zero = LLVMValueRef.CreateConstInt(_int8Type, 0, false);
-                        var length = LLVMValueRef.CreateConstInt(_int32Type, (ulong)instruction.Int, false);
+                        var unionSize = instruction.LoadType != null ? GetTargetSize(instruction.LoadType) : (uint)instruction.Int;
+                        var length = LLVMValueRef.CreateConstInt(_int32Type, unionSize, false);
                         var volatileFlag = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
                         Span<LLVMValueRef> arguments = stackalloc []{pointer, zero, length, volatileFlag};
                         _builder.BuildCall2(_memsetType, _memset, arguments, string.Empty);
@@ -2205,6 +2323,8 @@ public sealed unsafe class LLVMBackend
                 return GetTypeIndexRef(value.ValueIndex);
             case InstructionValueType.TypeInfo:
                 return GetTypeInfoRef(value.ValueIndex);
+            case InstructionValueType.SizeOf:
+                return LLVMValueRef.CreateConstInt(_int32Type, GetTargetSize(TypeTable.Types[value.ValueIndex]), false);
             case InstructionValueType.Function:
                 return GetOrCreateFunctionDefinition(value.ValueIndex);
             case InstructionValueType.FileName:
@@ -2351,6 +2471,8 @@ public sealed unsafe class LLVMBackend
                 return GetTypeIndexRef(value.ValueIndex);
             case InstructionValueType.TypeInfo:
                 return GetTypeInfoRef(value.ValueIndex);
+            case InstructionValueType.SizeOf:
+                return LLVMValueRef.CreateConstInt(_int32Type, GetTargetSize(TypeTable.Types[value.ValueIndex]), false);
             case InstructionValueType.Function:
                 return GetOrCreateFunctionDefinition(value.ValueIndex);
             case InstructionValueType.ConstantStruct:
@@ -2669,6 +2791,11 @@ public sealed unsafe class LLVMBackend
                     targetName = "aarch64";
                     arch = "aarch64";
                     break;
+                case OutputArchitecture.Wasm32:
+                    InitializeWebAssemblyLLVM();
+                    targetName = "wasm32";
+                    arch = "wasm32";
+                    break;
                 case OutputArchitecture.Wasm64:
                     InitializeWebAssemblyLLVM();
                     targetName = "wasm64";
@@ -2740,17 +2867,38 @@ public sealed unsafe class LLVMBackend
         var floatReturnType = is64BitReturn ? _doubleType : _floatType;
         var floatSuffix = is64BitReturn ? "f64" : "f32";
 
+        var isWasm32 = _buildTarget.OutputArchitecture == OutputArchitecture.Wasm32;
+
         switch (callee.Name)
         {
             case "wasm_memory_size":
             {
-                var (function, type) = GetOrCreateIntrinsic("llvm.wasm.memory.size.i64", _int64Type, new[] { _int32Type });
-                return _builder.BuildCall2(type, function, new[] { _zeroInt }, string.Empty);
+                if (isWasm32)
+                {
+                    var (function, type) = GetOrCreateIntrinsic("llvm.wasm.memory.size.i32", _int32Type, new[] { _int32Type });
+                    var result = _builder.BuildCall2(type, function, new[] { _zeroInt }, string.Empty);
+                    return _builder.BuildZExt(result, _int64Type);
+                }
+                else
+                {
+                    var (function, type) = GetOrCreateIntrinsic("llvm.wasm.memory.size.i64", _int64Type, new[] { _int32Type });
+                    return _builder.BuildCall2(type, function, new[] { _zeroInt }, string.Empty);
+                }
             }
             case "wasm_memory_grow":
             {
-                var (function, type) = GetOrCreateIntrinsic("llvm.wasm.memory.grow.i64", _int64Type, new[] { _int32Type, _int64Type });
-                return _builder.BuildCall2(type, function, new[] { _zeroInt, args[0] }, string.Empty);
+                if (isWasm32)
+                {
+                    var (function, type) = GetOrCreateIntrinsic("llvm.wasm.memory.grow.i32", _int32Type, new[] { _int32Type, _int32Type });
+                    var delta32 = _builder.BuildTrunc(args[0], _int32Type);
+                    var result = _builder.BuildCall2(type, function, new[] { _zeroInt, delta32 }, string.Empty);
+                    return _builder.BuildSExt(result, _int64Type);
+                }
+                else
+                {
+                    var (function, type) = GetOrCreateIntrinsic("llvm.wasm.memory.grow.i64", _int64Type, new[] { _int32Type, _int64Type });
+                    return _builder.BuildCall2(type, function, new[] { _zeroInt, args[0] }, string.Empty);
+                }
             }
             case "wasm_heap_base":
             {
@@ -2762,15 +2910,33 @@ public sealed unsafe class LLVMBackend
             }
             case "wasm_memory_copy":
             {
-                var (function, type) = GetOrCreateIntrinsic("llvm.memmove.p0.p0.i64", _voidType, new[] { _pointerType, _pointerType, _int64Type, _int1Type });
                 var volatileFlag = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
-                return _builder.BuildCall2(type, function, new[] { args[0], args[1], args[2], volatileFlag }, string.Empty);
+                if (isWasm32)
+                {
+                    var (function, type) = GetOrCreateIntrinsic("llvm.memmove.p0.p0.i32", _voidType, new[] { _pointerType, _pointerType, _int32Type, _int1Type });
+                    var len32 = _builder.BuildTrunc(args[2], _int32Type);
+                    return _builder.BuildCall2(type, function, new[] { args[0], args[1], len32, volatileFlag }, string.Empty);
+                }
+                else
+                {
+                    var (function, type) = GetOrCreateIntrinsic("llvm.memmove.p0.p0.i64", _voidType, new[] { _pointerType, _pointerType, _int64Type, _int1Type });
+                    return _builder.BuildCall2(type, function, new[] { args[0], args[1], args[2], volatileFlag }, string.Empty);
+                }
             }
             case "wasm_memory_fill":
             {
-                var (function, type) = GetOrCreateIntrinsic("llvm.memset.p0.i64", _voidType, new[] { _pointerType, _int8Type, _int64Type, _int1Type });
                 var volatileFlag = LLVMValueRef.CreateConstInt(_int1Type, 0, false);
-                return _builder.BuildCall2(type, function, new[] { args[0], args[1], args[2], volatileFlag }, string.Empty);
+                if (isWasm32)
+                {
+                    var (function, type) = GetOrCreateIntrinsic("llvm.memset.p0.i32", _voidType, new[] { _pointerType, _int8Type, _int32Type, _int1Type });
+                    var len32 = _builder.BuildTrunc(args[2], _int32Type);
+                    return _builder.BuildCall2(type, function, new[] { args[0], args[1], len32, volatileFlag }, string.Empty);
+                }
+                else
+                {
+                    var (function, type) = GetOrCreateIntrinsic("llvm.memset.p0.i64", _voidType, new[] { _pointerType, _int8Type, _int64Type, _int1Type });
+                    return _builder.BuildCall2(type, function, new[] { args[0], args[1], args[2], volatileFlag }, string.Empty);
+                }
             }
             case "wasm_trap":
             {
@@ -2872,7 +3038,11 @@ public sealed unsafe class LLVMBackend
         var isWasm = IsWasm(_buildTarget);
         var relocMode = isWasm || _buildTarget.OutputType == OutputType.Executable ? LLVMRelocMode.LLVMRelocDefault : LLVMRelocMode.LLVMRelocPIC;
         var features = isWasm ? "+bulk-memory,+mutable-globals,+simd128" : string.Empty;
-        return _llvmTarget.CreateTargetMachine(_llvmTargetTriple, "generic", features, _buildTarget.Release ? LLVMCodeGenOptLevel.LLVMCodeGenLevelAggressive : LLVMCodeGenOptLevel.LLVMCodeGenLevelNone, relocMode, LLVMCodeModel.LLVMCodeModelDefault);
+        var targetMachine = _llvmTarget.CreateTargetMachine(_llvmTargetTriple, "generic", features, _buildTarget.Release ? LLVMCodeGenOptLevel.LLVMCodeGenLevelAggressive : LLVMCodeGenOptLevel.LLVMCodeGenLevelNone, relocMode, LLVMCodeModel.LLVMCodeModelDefault);
+        var targetData = targetMachine.CreateTargetDataLayout();
+        LLVM.SetModuleDataLayout(_module, targetData);
+        LLVM.DisposeTargetData(targetData);
+        return targetMachine;
     }
 
     private static void InitializeWebAssemblyLLVM()
@@ -2956,7 +3126,7 @@ public sealed unsafe class LLVMBackend
         using var structName = new MarshaledString(structAst.Name);
 
         var file = _debugFiles[structAst.FileIndex];
-        _debugTypes[structAst.TypeIndex] = LLVM.DIBuilderCreateReplaceableCompositeType(_debugBuilder, (uint)DwarfTag.Structure_type, structName.Value, (UIntPtr)structName.Length, null, file, structAst.Line, 0, structAst.Size * 8, 0, LLVMDIFlags.LLVMDIFlagZero, null, UIntPtr.Zero);
+        _debugTypes[structAst.TypeIndex] = LLVM.DIBuilderCreateReplaceableCompositeType(_debugBuilder, (uint)DwarfTag.Structure_type, structName.Value, (UIntPtr)structName.Length, null, file, structAst.Line, 0, GetTargetSize(structAst) * 8, 0, LLVMDIFlags.LLVMDIFlagZero, null, UIntPtr.Zero);
     }
 
     private void CreateDebugStructType(StructAst structAst)
@@ -2974,13 +3144,13 @@ public sealed unsafe class LLVMBackend
                 var structField = structAst.Fields[i];
                 using var fieldName = new MarshaledString(structField.Name);
 
-                fields[i] = LLVM.DIBuilderCreateMemberType(_debugBuilder, structDecl, fieldName.Value, (UIntPtr)fieldName.Length, file, structField.Line, structField.Type.Size * 8, 0, structField.Offset * 8, LLVMDIFlags.LLVMDIFlagZero, GetDebugType(structField.Type));
+                fields[i] = LLVM.DIBuilderCreateMemberType(_debugBuilder, structDecl, fieldName.Value, (UIntPtr)fieldName.Length, file, structField.Line, GetTargetSize(structField.Type) * 8, 0, GetTargetFieldOffset(structAst, i) * 8, LLVMDIFlags.LLVMDIFlagZero, GetDebugType(structField.Type));
             }
         }
 
         fixed (LLVMMetadataRef* fieldsPointer = fields)
         {
-            var debugStruct = LLVM.DIBuilderCreateStructType(_debugBuilder, null, structName.Value, (UIntPtr)structName.Length, file, structAst.Line, structAst.Size * 8, 0, LLVMDIFlags.LLVMDIFlagZero, null, (LLVMOpaqueMetadata**)fieldsPointer, (uint)fields.Length, 0, null, null, UIntPtr.Zero);
+            var debugStruct = LLVM.DIBuilderCreateStructType(_debugBuilder, null, structName.Value, (UIntPtr)structName.Length, file, structAst.Line, GetTargetSize(structAst) * 8, 0, LLVMDIFlags.LLVMDIFlagZero, null, (LLVMOpaqueMetadata**)fieldsPointer, (uint)fields.Length, 0, null, null, UIntPtr.Zero);
             if (fields.Length > 0)
             {
                 LLVM.MetadataReplaceAllUsesWith(_debugTypes[structAst.TypeIndex], debugStruct);
@@ -3038,7 +3208,7 @@ public sealed unsafe class LLVMBackend
     {
         using var name = new MarshaledString(pointerType.Name);
         var pointedType = GetDebugType(pointerType.PointedType);
-        _debugTypes[pointerType.TypeIndex] = LLVM.DIBuilderCreatePointerType(_debugBuilder, pointedType, 64, 0, 0, name.Value, (UIntPtr)name.Length);
+        _debugTypes[pointerType.TypeIndex] = LLVM.DIBuilderCreatePointerType(_debugBuilder, pointedType, _pointerSize * 8, 0, 0, name.Value, (UIntPtr)name.Length);
     }
 
     private void CreateArrayDebugType(ArrayType arrayType)
@@ -3052,7 +3222,7 @@ public sealed unsafe class LLVMBackend
         using var unionName = new MarshaledString(union.Name);
 
         var file = _debugFiles[union.FileIndex];
-        _debugTypes[union.TypeIndex] = LLVM.DIBuilderCreateReplaceableCompositeType(_debugBuilder, (uint)DwarfTag.Union_type, unionName.Value, (UIntPtr)unionName.Length, null, file, union.Line, 0, union.Size * 8, 0, LLVMDIFlags.LLVMDIFlagZero, null, UIntPtr.Zero);
+        _debugTypes[union.TypeIndex] = LLVM.DIBuilderCreateReplaceableCompositeType(_debugBuilder, (uint)DwarfTag.Union_type, unionName.Value, (UIntPtr)unionName.Length, null, file, union.Line, 0, GetTargetSize(union) * 8, 0, LLVMDIFlags.LLVMDIFlagZero, null, UIntPtr.Zero);
     }
 
     private void DeclareCompoundDebugType(CompoundType compoundType)
@@ -3066,7 +3236,7 @@ public sealed unsafe class LLVMBackend
         for (var i = 0; i < types.Length; i++)
         {
             var subType = compoundType.Types[i];
-            var size = subType.Size * 8;
+            var size = GetTargetSize(subType) * 8;
             using var subTypeName = new MarshaledString(subType.Name);
 
             types[i] = LLVM.DIBuilderCreateMemberType(_debugBuilder, file, subTypeName.Value, (UIntPtr)subTypeName.Length, file, 0, size, 0, offset, LLVMDIFlags.LLVMDIFlagZero, GetDebugType(subType));
@@ -3075,7 +3245,7 @@ public sealed unsafe class LLVMBackend
 
         fixed (LLVMMetadataRef* typesPointer = types)
         {
-            _debugTypes[compoundType.TypeIndex] = LLVM.DIBuilderCreateStructType(_debugBuilder, null, typeName.Value, (UIntPtr)typeName.Length, file, 0, compoundType.Size * 8, 0, LLVMDIFlags.LLVMDIFlagZero, null, (LLVMOpaqueMetadata**)typesPointer, (uint)types.Length, 0, null, null, UIntPtr.Zero);
+            _debugTypes[compoundType.TypeIndex] = LLVM.DIBuilderCreateStructType(_debugBuilder, null, typeName.Value, (UIntPtr)typeName.Length, file, 0, GetTargetSize(compoundType) * 8, 0, LLVMDIFlags.LLVMDIFlagZero, null, (LLVMOpaqueMetadata**)typesPointer, (uint)types.Length, 0, null, null, UIntPtr.Zero);
         }
     }
 
@@ -3092,7 +3262,7 @@ public sealed unsafe class LLVMBackend
 
         var functionType = _debugBuilder.CreateSubroutineType(_debugFiles[interfaceAst.FileIndex], debugArgumentTypes, LLVMDIFlags.LLVMDIFlagZero);
         using var interfaceName = new MarshaledString(interfaceAst.Name);
-        _debugTypes[interfaceAst.TypeIndex] = LLVM.DIBuilderCreatePointerType(_debugBuilder, functionType, 64, 0, 0, interfaceName.Value, (UIntPtr)interfaceName.Length);
+        _debugTypes[interfaceAst.TypeIndex] = LLVM.DIBuilderCreatePointerType(_debugBuilder, functionType, _pointerSize * 8, 0, 0, interfaceName.Value, (UIntPtr)interfaceName.Length);
     }
 
     private void DeclareUnionDebugType(UnionAst union)
@@ -3108,12 +3278,12 @@ public sealed unsafe class LLVMBackend
             var field = union.Fields[i];
             using var fieldName = new MarshaledString(field.Name);
 
-            debugFields[i] = LLVM.DIBuilderCreateMemberType(_debugBuilder, structDecl, fieldName.Value, (UIntPtr)fieldName.Length, file, field.Line, field.Type.Size * 8, 0, 0, LLVMDIFlags.LLVMDIFlagZero, GetDebugType(field.Type));
+            debugFields[i] = LLVM.DIBuilderCreateMemberType(_debugBuilder, structDecl, fieldName.Value, (UIntPtr)fieldName.Length, file, field.Line, GetTargetSize(field.Type) * 8, 0, 0, LLVMDIFlags.LLVMDIFlagZero, GetDebugType(field.Type));
         }
 
         fixed (LLVMMetadataRef* fieldsPointer = debugFields)
         {
-             var debugUnion = LLVM.DIBuilderCreateStructType(_debugBuilder, null, unionName.Value, (UIntPtr)unionName.Length, file, union.Line, union.Size * 8, 0, LLVMDIFlags.LLVMDIFlagZero, null, (LLVMOpaqueMetadata**)fieldsPointer, (uint)debugFields.Length, 0, null, null, UIntPtr.Zero);
+             var debugUnion = LLVM.DIBuilderCreateStructType(_debugBuilder, null, unionName.Value, (UIntPtr)unionName.Length, file, union.Line, GetTargetSize(union) * 8, 0, LLVMDIFlags.LLVMDIFlagZero, null, (LLVMOpaqueMetadata**)fieldsPointer, (uint)debugFields.Length, 0, null, null, UIntPtr.Zero);
              LLVM.MetadataReplaceAllUsesWith(_debugTypes[union.TypeIndex], debugUnion);
             _debugTypes[union.TypeIndex] = debugUnion;
         }

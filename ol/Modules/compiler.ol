@@ -62,6 +62,7 @@ enum OutputArchitecture : u8 {
     None;
     X64;
     Arm64;
+    Wasm32;
     Wasm64;
 }
 
