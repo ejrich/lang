@@ -5,13 +5,14 @@
 ### Language Features
 
 * Strongly typed
-* Native code with no runtime/GC
+* Native code with no runtime/GC (executables, static libraries, shared libraries)
+* WebAssembly library output (`wasm32` and `wasm64`) with native `#wasm` intrinsics
 * Full C interoperability
-* Ability to execute any code during compilation
-* Built in runtime type information
-* Simple polymorphism for structs, functions, and operator overloading
-* Concise standard library
-* API to define the program _with_ the program, not makefiles
+* Ability to execute any code during compilation (with JIT compilation for `#run`)
+* Built-in runtime type information (`TypeInfo`, `Any`, `type_of`, `size_of`)
+* Simple polymorphism for structs, functions, interfaces, and operator overloading
+* Concise standard library (dynamic arrays, sorting/binary search, I/O, networking, Vulkan/Wayland/X11/FreeType/OpenSSL/zstd bindings)
+* Multi-target programmatic build API to define the program _with_ the program, not Makefiles
 
 ### How to build and use this project
 
@@ -29,16 +30,16 @@
 #### GitHub users
 
 * The GitHub repo does not contain all of the binaries necessary to run the project.
-    * Linux - Download version 19.1 of [LLVM](https://github.com/llvm/llvm-project/releases/tag/llvmorg-19.1.0) and copy `libLLVM.so` to `ol/dist/linux/libLLVM.so.19.1` and rebuild.
-    * Windows - Download version 19.1 of [LLVM](https://github.com/llvm/llvm-project/releases/tag/llvmorg-19.1.0) and copy `LLVM-C.dll` and `lld-link.exe` to `ol/dist/windows` and rebuild.
+    * Linux - Download version 19.1 of [LLVM](https://github.com/llvm/llvm-project/releases/tag/llvmorg-19.1.0) and copy `libLLVM.so` to `ol/dist/linux/libLLVM.so.19.1` and rebuild. Install `wasm-ld` (`lld`) if building WebAssembly targets.
+    * Windows - Download version 19.1 of [LLVM](https://github.com/llvm/llvm-project/releases/tag/llvmorg-19.1.0) and copy `LLVM-C.dll`, `lld-link.exe`, and `wasm-ld.exe` to `ol/dist/windows` and rebuild.
 
 ### Syntax
 
-Examples for syntax can be found in the `Example` and `Tests` folders.
+Examples for syntax can be found in the `example` and `test/tests` folders.
 
 ### Tests
 
-The tests in the `test/tests` directory can be run by first compiling the test project and then running the executable in `tests/bin`.
+The tests in the `test/tests` directory can be run by first compiling `test/main.ol` and then running the executable in `test/bin/tests`.
 
 The tests should always be run when making changes to the compiler for regression testing.
 
